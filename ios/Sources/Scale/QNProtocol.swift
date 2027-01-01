@@ -1,6 +1,6 @@
 import Foundation
 
-/// Протокол весов QN (Qingniu/Yolanda) — то, что удалось снять с Libra CS20C1.
+/// Протокол весов QN (Qingniu/Yolanda) — Libra CS20C1 (FFF0), RENPHO / Prozis / 226F (FFE0).
 ///
 /// Кадр: `[опкод][длина][версия протокола][...данные...][сумма]`,
 /// где сумма — это сумма всех предыдущих байтов по модулю 256.
@@ -19,12 +19,55 @@ import Foundation
 /// ```
 enum QNProtocol {
 
-    /// Весы рекламируют этот сервис…
+    /// Два варианта GATT-таблицы весов QN (как в `QNHandler` из openScale):
+    /// - `.fff0` (тип 2, Libra CS20C1): сервис FFF0, данные FFF1, все команды в FFF2.
+    /// - `.ffe0` (тип 1, RENPHO ES-26M / Prozis Sensit Mini / 226F): сервис FFE0,
+    ///   данные FFE1, команды (0x13, 0x20, 0x22) в FFE3, установка времени (0x02) в FFE4.
+    enum GATTLayout: String, Equatable {
+        case fff0 = "FFF0"
+        case ffe0 = "FFE0"
+
+        var serviceUUID: String { rawValue }
+
+        var notifyUUID: String {
+            switch self {
+            case .fff0: return "FFF1"
+            case .ffe0: return "FFE1"
+            }
+        }
+
+        /// Характеристика для команд протокола (0x13 единицы, 0x20 синхронизация, 0x22 история).
+        var commandWriteUUID: String {
+            switch self {
+            case .fff0: return "FFF2"
+            case .ffe0: return "FFE3"
+            }
+        }
+
+        /// Характеристика для кадра установки времени (0x02).
+        /// На FFF0 это та же FFF2; на FFE0 — отдельная FFE4.
+        var timeWriteUUID: String {
+            switch self {
+            case .fff0: return "FFF2"
+            case .ffe0: return "FFE4"
+            }
+        }
+
+        var characteristicUUIDs: [String] {
+            switch self {
+            case .fff0: return [notifyUUID, commandWriteUUID]
+            case .ffe0: return [notifyUUID, commandWriteUUID, timeWriteUUID]
+            }
+        }
+    }
+
+    /// Весы рекламируют сервис FFE0 независимо от того, какая у них GATT-таблица.
     static let advertisedServiceUUID = "FFE0"
-    /// …а в таблице GATT у них на самом деле вот этот.
-    static let gattServiceUUID = "FFF0"
-    static let notifyCharacteristicUUID = "FFF1"
-    static let writeCharacteristicUUID = "FFF2"
+    /// Приоритет выбора сервиса: если весы вдруг отдадут оба, сохраняем проверенный FFF0.
+    static let supportedServiceUUIDs = [GATTLayout.fff0.serviceUUID, GATTLayout.ffe0.serviceUUID]
+    static let gattServiceUUID = GATTLayout.fff0.serviceUUID
+    static let notifyCharacteristicUUID = GATTLayout.fff0.notifyUUID
+    static let writeCharacteristicUUID = GATTLayout.fff0.commandWriteUUID
     static let deviceName = "QN-Scale"
 
     /// Весы считают время в секундах от 2000-01-01 (смещение как в openScale).

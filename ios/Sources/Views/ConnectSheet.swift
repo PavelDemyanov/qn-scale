@@ -14,10 +14,11 @@ struct ConnectSheet: View {
     @State private var searchedTooLong = false
     @State private var timeout: Task<Void, Never>?
 
-    private enum Step { case blocked, searching, notFound, found, handshake, done }
+    private enum Step { case blocked, searching, notFound, found, handshake, failed, done }
 
     private var step: Step {
         if scale.handshake.allDone { return .done }
+        if case .failed = scale.state { return .failed }
         if !scale.pairingMode { return .handshake }
         if scale.state == .bluetoothOff || scale.state == .unauthorized { return .blocked }
         if scale.candidateName != nil { return .found }
@@ -47,7 +48,7 @@ struct ConnectSheet: View {
             if step == .found {
                 foundCard.padding(.top, 20)
             }
-            if step == .notFound || step == .blocked {
+            if step == .notFound || step == .blocked || step == .failed {
                 waysOut.padding(.top, 22)
             }
             if step == .handshake || step == .done {
@@ -56,7 +57,7 @@ struct ConnectSheet: View {
 
             Spacer()
 
-            if step != .notFound && step != .blocked {
+            if step != .notFound && step != .blocked && step != .failed {
                 ActionButton(title: buttonTitle) {
                     switch step {
                     case .found: scale.confirmPairing()
@@ -150,16 +151,16 @@ struct ConnectSheet: View {
             Circle()
                 .fill(palette.seg)
                 .frame(width: 62, height: 62)
-            Image(systemName: step == .done ? "checkmark" : "dot.radiowaves.left.and.right")
+            Image(systemName: step == .done ? "checkmark" : (step == .failed ? "exclamationmark.triangle" : "dot.radiowaves.left.and.right"))
                 .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(step == .done ? palette.green : palette.blue)
+                .foregroundStyle(step == .done ? palette.green : (step == .failed ? .orange : palette.blue))
         }
         .frame(width: 96, height: 96)
     }
 
     private var title: String {
         switch step {
-        case .blocked:   return scale.state.caption
+        case .blocked, .failed: return scale.state.caption
         case .notFound:  return L("No scale found")
         case .searching: return L("Searching for scale…")
         case .found: return L("Scale found")
@@ -170,7 +171,7 @@ struct ConnectSheet: View {
 
     private var subtitle: String {
         switch step {
-        case .blocked:   return scale.state.hint
+        case .blocked, .failed: return scale.state.hint
         case .notFound:  return L("Step on the scale so it wakes up, and keep the phone nearby. No scale at hand? You can add weights by hand and look at a sample history — the app works without one.")
         case .searching: return L("Step on the scale to wake it up — while it's asleep it stays invisible over Bluetooth.")
         case .found: return L("This is the one if zeros are lit on its display right now.")
@@ -181,7 +182,7 @@ struct ConnectSheet: View {
 
     private var buttonTitle: String {
         switch step {
-        case .blocked, .notFound: return L("Searching…")
+        case .blocked, .notFound, .failed: return L("Searching…")
         case .searching: return L("Searching…")
         case .found: return L("Connect")
         case .handshake: return L("Connecting…")
@@ -207,7 +208,7 @@ struct ConnectSheet: View {
 
     private var stepsCard: some View {
         VStack(spacing: 0) {
-            stepRow(L("FFF0 service found"), "0x12", scale.handshake.serviceFound)
+            stepRow(scale.detectedLayout.map { L("%@ service found", $0.rawValue) } ?? L("Scale service found"), "0x12", scale.handshake.serviceFound)
             RowSeparator()
             stepRow(L("Units — kilograms"), "0x13", scale.handshake.unitsConfigured)
             RowSeparator()

@@ -23,8 +23,11 @@ Kamtron и другие; общее у них то, что в списке Bluet
 
 Три места, где легко застрять:
 
-1. **Реклама врёт про сервис.** Весы объявляют `FFE0`, а работают через `FFF0`:
-   сканировать надо по одному UUID, характеристики брать из другого.
+1. **Две раскладки GATT при одной рекламе `FFE0`.** Одни весы (например, Libra CS20C1)
+   объявляют `FFE0`, но работают через `FFF0` (`FFF1` notify, `FFF2` write); другие
+   (RENPHO ES-26M, Prozis Sensit Mini, Smart Scale 226F) работают напрямую через `FFE0`
+   (`FFE1` notify, `FFE3` для `0x13`/`0x20`/`0x22`, `FFE4` для `0x02`). Приложение
+   определяет раскладку автоматически.
 2. **Запись только `withResponse`.** `FFF2` объявлена как `write`; записи «без ответа»
    весы молча игнорируют, и рукопожатие выглядит непринятым.
 3. **Без синхронизации времени поток измерений не начинается вообще** — весы отвечают
@@ -79,8 +82,11 @@ Reverse-engineered BLE protocol of Qingniu (QN) smart scales — sold as Libra, 
 FitIndex, Kamtron and others, all advertising as `QN-Scale` — plus a SwiftUI iPhone app
 replacing the stock Feelfit application.
 
-Key findings, in case you are debugging your own: the scale **advertises service `FFE0`
-but implements `FFF0`**; the write characteristic `FFF2` accepts **write-with-response
+Key findings, in case you are debugging your own: scales advertise service `FFE0`,
+while their GATT table comes in **two layouts** (both supported by the app):
+Type 2 (`FFF0`/`FFF1`/`FFF2`, e.g. Libra CS20C1) and Type 1 (`FFE0`/`FFE1` notify,
+`FFE3` for `0x13`/`0x20`/`0x22`, `FFE4` for `0x02`, e.g. RENPHO ES-26M, Prozis Sensit Mini,
+Smart Scale 226F); on Type 2 the write characteristic `FFF2` accepts **write-with-response
 only**, silently ignoring write-without-response; and the measurement stream never starts
 until the host completes the **time synchronisation** (`0x02` and `0x20` frames), even
 though the scale acknowledges the unit configuration before that. Weight lives in bytes

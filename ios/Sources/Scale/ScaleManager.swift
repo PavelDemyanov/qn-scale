@@ -4,8 +4,10 @@ import Observation
 
 /// Ищет весы по Bluetooth, ведёт обмен по протоколу QN и отдаёт вес наружу.
 ///
-/// Тонкость этой модели: в рекламе она объявляет сервис FFE0, а работает через FFF0 —
-/// поэтому ищем по одному UUID, а характеристики берём из другого.
+/// Поддерживает обе раскладки GATT у весов QN:
+/// - `FFF0` (Libra CS20C1 и др.): уведомления на FFF1, все команды на FFF2;
+/// - `FFE0` (RENPHO ES-26M, Prozis Sensit Mini, 226F и др.): уведомления на FFE1,
+///   команды на FFE3, установка времени `0x02` на FFE4.
 @Observable
 @MainActor
 final class ScaleManager: NSObject {
@@ -18,6 +20,7 @@ final class ScaleManager: NSObject {
         case negotiating
         case measuring
         case finished
+        case failed(String)
 
         /// Подписи из макета: четыре фазы взвешивания.
         var caption: String {
@@ -28,6 +31,7 @@ final class ScaleManager: NSObject {
             case .connecting, .negotiating: return L("Connecting…")
             case .measuring:    return L("Reading weight…")
             case .finished:     return L("Done")
+            case .failed:       return L("Connection failed")
             }
         }
 
@@ -39,12 +43,13 @@ final class ScaleManager: NSObject {
             case .connecting, .negotiating: return L("Handshaking with the scale over the QN protocol")
             case .measuring:    return L("Do not step off until the number settles")
             case .finished:     return L("Measurement saved to History")
+            case let .failed(reason): return reason
             }
         }
 
         var phase: Int {
             switch self {
-            case .searching, .bluetoothOff, .unauthorized: return 0
+            case .searching, .bluetoothOff, .unauthorized, .failed: return 0
             case .connecting, .negotiating: return 1
             case .measuring: return 2
             case .finished: return 3
@@ -66,6 +71,7 @@ final class ScaleManager: NSObject {
     private(set) var liveWeightKg: Double?
     private(set) var lastReading: QNProtocol.Reading?
     private(set) var scaleMAC: String?
+    private(set) var detectedLayout: QNProtocol.GATTLayout?
     private(set) var handshake = Handshake()
     /// Найденные, но ещё не подключённые весы — для шторки поиска.
     private(set) var candidateName: String?
@@ -79,10 +85,13 @@ final class ScaleManager: NSObject {
     /// В режиме подбора ждём подтверждения пользователя перед подключением.
     private(set) var pairingMode = false
 
+    private static let connectTimeoutSeconds: TimeInterval = 12
+
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var candidate: CBPeripheral?
-    private var writeCharacteristic: CBCharacteristic?
+    private var commandWriteCharacteristic: CBCharacteristic?
+    private var timeWriteCharacteristic: CBCharacteristic?
     private var protocolVersion = QNProtocol.defaultProtocolVersion
     private var publishedThisSession = false
     /// Результат этого взвешивания человек уже видел и закрыл. Весы в этот
@@ -91,6 +100,7 @@ final class ScaleManager: NSObject {
     /// результата выпрыгивает во второй раз (жалоба владельца 15.08.2026).
     private var resultAcknowledged = false
     private var historyTimer: Timer?
+    private var connectTimeoutTimer: Timer?
 
     override init() {
         super.init()
@@ -101,9 +111,12 @@ final class ScaleManager: NSObject {
 
     func startSearching() {
         guard central?.state == .poweredOn else { return }
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = nil
         publishedThisSession = false
         resultAcknowledged = false
         liveWeightKg = nil
+        detectedLayout = nil
         handshake = Handshake()
         state = .searching
         central.scanForPeripherals(withServices: [CBUUID(string: QNProtocol.advertisedServiceUUID)],
@@ -156,43 +169,84 @@ final class ScaleManager: NSObject {
         central?.stopScan()
         disconnect()
         historyTimer?.invalidate()
+        connectTimeoutTimer?.invalidate()
     }
 
     private func disconnect() {
-        if let peripheral { central.cancelPeripheralConnection(peripheral) }
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = nil
+        historyTimer?.invalidate()
+        historyTimer = nil
+        let old = peripheral
         peripheral = nil
-        writeCharacteristic = nil
+        commandWriteCharacteristic = nil
+        timeWriteCharacteristic = nil
+        detectedLayout = nil
+        if let old { central.cancelPeripheralConnection(old) }
     }
 
     private func connect(to p: CBPeripheral) {
         central.stopScan()
         peripheral = p
         p.delegate = self
+        commandWriteCharacteristic = nil
+        timeWriteCharacteristic = nil
+        detectedLayout = nil
+        handshake = Handshake()
         state = .connecting
+        scheduleConnectTimeout()
         central.connect(p)
+    }
+
+    private func failConnection(_ reason: String) {
+        disconnect()
+        state = .failed(reason)
+    }
+
+    private func scheduleConnectTimeout() {
+        connectTimeoutTimer?.invalidate()
+        connectTimeoutTimer = Timer.scheduledTimer(withTimeInterval: Self.connectTimeoutSeconds, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.handshake.serviceFound else { return }
+                self.log("таймаут подключения/поиска сервиса")
+                self.failConnection(L("The scale did not respond in time. Step on it to wake it up and try again."))
+            }
+        }
     }
 
     // MARK: - Обмен
 
-    private func send(_ data: Data, _ why: String) {
-        guard let peripheral, let characteristic = writeCharacteristic else { return }
-        peripheral.writeValue(data, for: characteristic, type: .withResponse)
+    private func send(_ data: Data, to characteristic: CBCharacteristic?, _ why: String) {
+        guard let peripheral, let characteristic else { return }
+        // На FFF2 есть только .write — сохраняем строго .withResponse;
+        // на FFE3/FFE4 тоже выбираем .withResponse, если характеристика его поддерживает.
+        let writeType: CBCharacteristicWriteType =
+            characteristic.properties.contains(.write) ? .withResponse : .withoutResponse
+        peripheral.writeValue(data, for: characteristic, type: writeType)
         log("→ \(data.hexString)  (\(why))")
     }
 
     private func handle(_ packet: QNProtocol.Packet) {
         switch packet {
         case let .hello(mac, version):
+            connectTimeoutTimer?.invalidate()
+            connectTimeoutTimer = nil
             scaleMAC = mac
             protocolVersion = version
             handshake.serviceFound = true
             state = .negotiating
-            send(QNProtocol.configureKilograms(protocolVersion: version), "единицы = кг")
+            send(QNProtocol.configureKilograms(protocolVersion: version),
+                 to: commandWriteCharacteristic,
+                 "единицы = кг")
             handshake.unitsConfigured = true
-            send(QNProtocol.setTime(), "текущее время")
+            send(QNProtocol.setTime(),
+                 to: timeWriteCharacteristic ?? commandWriteCharacteristic,
+                 "текущее время")
 
         case .configurationAccepted:
-            send(QNProtocol.timeSync(protocolVersion: protocolVersion), "синхронизация времени")
+            send(QNProtocol.timeSync(protocolVersion: protocolVersion),
+                 to: commandWriteCharacteristic,
+                 "синхронизация времени")
             handshake.timeSynced = true
             state = .measuring
             scheduleHistoryQuery()
@@ -219,7 +273,9 @@ final class ScaleManager: NSObject {
         historyTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.publishedThisSession else { return }
-                self.send(QNProtocol.historyQuery(protocolVersion: self.protocolVersion), "запрос истории")
+                self.send(QNProtocol.historyQuery(protocolVersion: self.protocolVersion),
+                          to: self.commandWriteCharacteristic,
+                          "запрос истории")
             }
         }
     }
@@ -277,8 +333,19 @@ extension ScaleManager: CBCentralManagerDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            guard peripheral === self.peripheral else { return }
             self.state = .negotiating
-            peripheral.discoverServices([CBUUID(string: QNProtocol.gattServiceUUID)])
+            peripheral.discoverServices(QNProtocol.supportedServiceUUIDs.map { CBUUID(string: $0) })
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager,
+                                    didFailToConnect peripheral: CBPeripheral,
+                                    error: Error?) {
+        Task { @MainActor in
+            guard peripheral === self.peripheral else { return }
+            self.log("не удалось подключиться: \(error?.localizedDescription ?? "неизвестно")")
+            self.failConnection(L("Could not connect to the scale. Step on it to wake it up and try again."))
         }
     }
 
@@ -286,9 +353,18 @@ extension ScaleManager: CBCentralManagerDelegate {
                                     didDisconnectPeripheral peripheral: CBPeripheral,
                                     error: Error?) {
         Task { @MainActor in
+            // Игнорируем отключение от старой сессии, которую мы сами закрыли
+            // (например, по таймауту или из-за неподдерживаемого сервиса).
+            guard peripheral === self.peripheral else { return }
             self.log("весы отключились")
+            self.connectTimeoutTimer?.invalidate()
+            self.connectTimeoutTimer = nil
+            self.historyTimer?.invalidate()
+            self.historyTimer = nil
             self.peripheral = nil
-            self.writeCharacteristic = nil
+            self.commandWriteCharacteristic = nil
+            self.timeWriteCharacteristic = nil
+            self.detectedLayout = nil
             // Весы засыпают после взвешивания — сразу возвращаемся к прослушиванию
             // эфира, чтобы следующее взвешивание подхватилось само.
             self.startSearching()
@@ -302,12 +378,30 @@ extension ScaleManager: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         Task { @MainActor in
-            for service in peripheral.services ?? [] {
-                peripheral.discoverCharacteristics(
-                    [CBUUID(string: QNProtocol.notifyCharacteristicUUID),
-                     CBUUID(string: QNProtocol.writeCharacteristicUUID)],
-                    for: service)
+            guard peripheral === self.peripheral else { return }
+            if let error {
+                self.log("ошибка поиска сервисов: \(error.localizedDescription)")
+                self.failConnection(L("This scale does not expose a supported QN Bluetooth service (FFF0 or FFE0)."))
+                return
             }
+
+            let services = peripheral.services ?? []
+            // Сначала проверяем FFF0 (проверенный путь для CS20C1), затем FFE0.
+            let chosen: (CBService, QNProtocol.GATTLayout)? =
+                services.first(where: { $0.uuid.uuidString.uppercased() == QNProtocol.GATTLayout.fff0.serviceUUID })
+                    .map { ($0, .fff0) }
+                ?? services.first(where: { $0.uuid.uuidString.uppercased() == QNProtocol.GATTLayout.ffe0.serviceUUID })
+                    .map { ($0, .ffe0) }
+
+            guard let (service, layout) = chosen else {
+                self.log("поддерживаемый сервис (FFF0/FFE0) не найден")
+                self.failConnection(L("This scale does not expose a supported QN Bluetooth service (FFF0 or FFE0)."))
+                return
+            }
+
+            self.detectedLayout = layout
+            self.log("выбран сервис \(layout.rawValue)")
+            peripheral.discoverCharacteristics(layout.characteristicUUIDs.map { CBUUID(string: $0) }, for: service)
         }
     }
 
@@ -315,16 +409,34 @@ extension ScaleManager: CBPeripheralDelegate {
                                 didDiscoverCharacteristicsFor service: CBService,
                                 error: Error?) {
         Task { @MainActor in
+            guard peripheral === self.peripheral, let layout = self.detectedLayout else { return }
+            if let error {
+                self.log("ошибка поиска характеристик: \(error.localizedDescription)")
+                self.failConnection(L("Scale Bluetooth characteristics are incomplete."))
+                return
+            }
+
+            var notifyChar: CBCharacteristic?
             for characteristic in service.characteristics ?? [] {
-                switch characteristic.uuid.uuidString.uppercased() {
-                case QNProtocol.notifyCharacteristicUUID:
-                    peripheral.setNotifyValue(true, for: characteristic)
-                case QNProtocol.writeCharacteristicUUID:
-                    self.writeCharacteristic = characteristic
-                default:
-                    break
+                let uuid = characteristic.uuid.uuidString.uppercased()
+                if uuid == layout.notifyUUID {
+                    notifyChar = characteristic
+                }
+                if uuid == layout.commandWriteUUID {
+                    self.commandWriteCharacteristic = characteristic
+                }
+                if uuid == layout.timeWriteUUID {
+                    self.timeWriteCharacteristic = characteristic
                 }
             }
+
+            guard let notifyChar, self.commandWriteCharacteristic != nil else {
+                self.log("не найдены нужные характеристики сервиса \(layout.rawValue)")
+                self.failConnection(L("Scale Bluetooth characteristics are incomplete."))
+                return
+            }
+
+            peripheral.setNotifyValue(true, for: notifyChar)
         }
     }
 

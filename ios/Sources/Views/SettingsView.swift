@@ -102,6 +102,7 @@ struct SettingsView: View {
         case .bluetoothOff: return L("Bluetooth off")
         case .unauthorized: return L("no access")
         case .searching: return settings.knownScaleID == nil ? L("not selected") : L("waiting")
+        case .failed: return L("connection error")
         }
     }
 
