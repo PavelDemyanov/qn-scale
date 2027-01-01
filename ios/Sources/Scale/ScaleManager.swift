@@ -4,8 +4,9 @@ import Observation
 
 /// Ищет весы по Bluetooth, ведёт обмен по протоколу QN и отдаёт вес наружу.
 ///
-/// Тонкость этой модели: в рекламе она объявляет сервис FFE0, а работает через FFF0 —
-/// поэтому ищем по одному UUID, а характеристики берём из другого.
+/// Ищем по сервису FFE0 — его рекламируют все такие весы, — а характеристики берём
+/// из того сервиса, который найдётся после подключения: FFF0 или FFE0
+/// (см. `QNProtocol.Layout`).
 @Observable
 @MainActor
 final class ScaleManager: NSObject {
@@ -62,6 +63,14 @@ final class ScaleManager: NSObject {
         var allDone: Bool { serviceFound && unitsConfigured && timeSynced && streaming }
     }
 
+    /// Почему не вышло подключиться из шторки подбора.
+    enum Failure: Equatable {
+        /// Знакомого сервиса у весов нет: протокол какой-то другой.
+        case unsupported
+        /// Весы замолчали на полпути: уснули, далеко или заняты другим приложением.
+        case noAnswer
+    }
+
     private(set) var state: State = .searching
     private(set) var liveWeightKg: Double?
     private(set) var lastReading: QNProtocol.Reading?
@@ -70,6 +79,10 @@ final class ScaleManager: NSObject {
     /// Найденные, но ещё не подключённые весы — для шторки поиска.
     private(set) var candidateName: String?
     private(set) var candidateRSSI: Int?
+    /// Раскладка подключённых весов — известна, как только найден сервис.
+    private(set) var layout: QNProtocol.Layout?
+    /// Пока не `nil`, сами ничего не ищем: ждём, что человек решит в шторке.
+    private(set) var failure: Failure?
 
     var onStableReading: ((QNProtocol.Reading) -> Void)?
     /// Идентификатор запомненных весов; к чужим устройствам молча не подключаемся.
@@ -82,7 +95,7 @@ final class ScaleManager: NSObject {
     private var central: CBCentralManager!
     private var peripheral: CBPeripheral?
     private var candidate: CBPeripheral?
-    private var writeCharacteristic: CBCharacteristic?
+    private var characteristics: [String: CBCharacteristic] = [:]
     private var protocolVersion = QNProtocol.defaultProtocolVersion
     private var publishedThisSession = false
     /// Результат этого взвешивания человек уже видел и закрыл. Весы в этот
@@ -92,15 +105,28 @@ final class ScaleManager: NSObject {
     private var resultAcknowledged = false
     private var historyTimer: Timer?
 
-    override init() {
+    /// Подключение начато из шторки и ещё не удалось: о срыве надо сказать
+    /// человеку, а не молча искать заново.
+    private var pairingAttempt = false
+    /// Весы без знакомого сервиса. Сами к ним больше не подключаемся, иначе
+    /// получится бесконечный круг: нашли, подключились, отказались, нашли.
+    private var unsupportedIDs: Set<UUID> = []
+    /// Сторож рукопожатия. Своих таймаутов у CoreBluetooth нет, и без него
+    /// «Подключаюсь» висело вечно (обращение №1 на GitHub).
+    private var watchdog: Timer?
+    private let handshakeTimeout: TimeInterval
+
+    /// Параметры нужны проверкам (scripts/scale-tests): там вместо радио подделка.
+    init(central: CBCentralManager? = nil, handshakeTimeout: TimeInterval = 15) {
+        self.handshakeTimeout = handshakeTimeout
         super.init()
-        central = CBCentralManager(delegate: self, queue: .main)
+        self.central = central ?? CBCentralManager(delegate: self, queue: .main)
     }
 
     // MARK: - Управление
 
     func startSearching() {
-        guard central?.state == .poweredOn else { return }
+        guard failure == nil, central?.state == .poweredOn else { return }
         publishedThisSession = false
         resultAcknowledged = false
         liveWeightKg = nil
@@ -122,26 +148,32 @@ final class ScaleManager: NSObject {
     /// Режим подбора: показываем найденные весы и ждём нажатия «Подключить».
     func startPairing() {
         pairingMode = true
-        candidate = nil
-        candidateName = nil
-        candidateRSSI = nil
+        pairingAttempt = false
+        failure = nil
+        unsupportedIDs.removeAll()
+        clearCandidate()
         handshake = Handshake()
         disconnect()
         startSearching()
     }
 
+    /// Запоминаем весы не здесь, а когда они представятся: иначе неудачная
+    /// попытка затирала бы прежние, рабочие.
     func confirmPairing() {
         guard let candidate else { return }
         pairingMode = false
-        knownScaleID = candidate.identifier.uuidString
-        onScaleRemembered?(candidate.identifier.uuidString, scaleMAC)
+        pairingAttempt = true
         connect(to: candidate)
     }
 
+    /// Шторку закрыли. Начатое подключение пусть доходит само, но сообщать
+    /// о его срыве уже некому.
     func cancelPairing() {
+        pairingAttempt = false
+        guard pairingMode else { return }
         pairingMode = false
-        candidate = nil
-        candidateName = nil
+        failure = nil
+        clearCandidate()
         startSearching()
     }
 
@@ -150,18 +182,29 @@ final class ScaleManager: NSObject {
         scaleMAC = nil
         disconnect()
         state = .searching
+        startSearching()
     }
 
     func stop() {
         central?.stopScan()
-        disconnect()
         historyTimer?.invalidate()
+        if pairingAttempt { fail(.noAnswer) } else { disconnect() }
     }
 
+    private func clearCandidate() {
+        candidate = nil
+        candidateName = nil
+        candidateRSSI = nil
+    }
+
+    /// Разрываем связь сами. Ответный `didDisconnect` на это не реагирует,
+    /// поэтому вернуться к поиску — забота того, кто вызвал.
     private func disconnect() {
+        stopWatchdog()
         if let peripheral { central.cancelPeripheralConnection(peripheral) }
         peripheral = nil
-        writeCharacteristic = nil
+        characteristics = [:]
+        layout = nil
     }
 
     private func connect(to p: CBPeripheral) {
@@ -169,23 +212,79 @@ final class ScaleManager: NSObject {
         peripheral = p
         p.delegate = self
         state = .connecting
+        startWatchdog()
         central.connect(p)
+    }
+
+    // MARK: - Срывы
+
+    private func startWatchdog() {
+        stopWatchdog()
+        watchdog = Timer.scheduledTimer(withTimeInterval: handshakeTimeout, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.watchdog != nil else { return }
+                self.log("рукопожатие не уложилось в срок")
+                self.fail(.noAnswer)
+            }
+        }
+    }
+
+    private func stopWatchdog() {
+        watchdog?.invalidate()
+        watchdog = nil
+    }
+
+    /// Весы ответили как надо: дальше срываться нечему, вес придёт, когда встанут.
+    private func handshakeSucceeded() {
+        stopWatchdog()
+        pairingAttempt = false
+    }
+
+    private func fail(_ reason: Failure) {
+        if reason == .unsupported, let peripheral { unsupportedIDs.insert(peripheral.identifier) }
+        disconnect()
+        guard pairingAttempt else { return startSearching() }
+        pairingAttempt = false
+        pairingMode = true
+        clearCandidate()
+        handshake = Handshake()
+        failure = reason
+        if central.state == .poweredOn { state = .searching }
+    }
+
+    private func connectionLost(_ p: CBPeripheral) {
+        guard p === peripheral else { return }
+        log("весы отключились")
+        // Весы засыпают после взвешивания — сразу возвращаемся к прослушиванию
+        // эфира, чтобы следующее взвешивание подхватилось само.
+        if pairingAttempt { fail(.noAnswer) } else { disconnect(); startSearching() }
     }
 
     // MARK: - Обмен
 
     private func send(_ data: Data, _ why: String) {
-        guard let peripheral, let characteristic = writeCharacteristic else { return }
-        peripheral.writeValue(data, for: characteristic, type: .withResponse)
+        guard let peripheral, let layout, let opcode = data.first,
+              let characteristic = characteristics[layout.characteristic(forOpcode: opcode)]
+        else { return }
+        // С подтверждением везде, где оно есть: записи «без ответа» весы
+        // с FFF2 молча теряют.
+        peripheral.writeValue(data, for: characteristic,
+                              type: characteristic.properties.contains(.write) ? .withResponse : .withoutResponse)
         log("→ \(data.hexString)  (\(why))")
     }
 
     private func handle(_ packet: QNProtocol.Packet) {
         switch packet {
         case let .hello(mac, version):
+            // Часть весов повторяет приветствие, пока им не ответят. Отвечаем один
+            // раз: повтор пришёл бы уже посреди настройки.
+            guard !handshake.unitsConfigured else { return }
             scaleMAC = mac
             protocolVersion = version
-            handshake.serviceFound = true
+            if let id = peripheral?.identifier.uuidString {
+                knownScaleID = id
+                onScaleRemembered?(id, mac)
+            }
             state = .negotiating
             send(QNProtocol.configureKilograms(protocolVersion: version), "единицы = кг")
             handshake.unitsConfigured = true
@@ -194,11 +293,13 @@ final class ScaleManager: NSObject {
         case .configurationAccepted:
             send(QNProtocol.timeSync(protocolVersion: protocolVersion), "синхронизация времени")
             handshake.timeSynced = true
+            handshakeSucceeded()
             state = .measuring
             scheduleHistoryQuery()
 
         case let .reading(reading), let .storedReading(reading):
             handshake.streaming = true
+            handshakeSucceeded()
             // Пока сеанс не закрыт человеком — показываем вес живьём.
             if !resultAcknowledged { liveWeightKg = reading.weightKg }
             guard reading.isStable, !publishedThisSession else { return }
@@ -238,7 +339,9 @@ extension ScaleManager: CBCentralManagerDelegate {
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         Task { @MainActor in
             switch central.state {
-            case .poweredOn:     startSearching()
+            case .poweredOn:
+                state = .searching
+                startSearching()
             case .unauthorized:  state = .unauthorized
             default:             state = .bluetoothOff
             }
@@ -264,35 +367,31 @@ extension ScaleManager: CBCentralManagerDelegate {
                 return
             }
 
-            guard self.peripheral == nil else { return }
+            guard self.peripheral == nil, !unsupportedIDs.contains(peripheral.identifier) else { return }
             // Если весы уже запомнены — подключаемся только к ним.
             if let known = knownScaleID, peripheral.identifier.uuidString != known { return }
-            if knownScaleID == nil {
-                knownScaleID = peripheral.identifier.uuidString
-                onScaleRemembered?(peripheral.identifier.uuidString, nil)
-            }
             connect(to: peripheral)
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
+            guard peripheral === self.peripheral else { return }
             self.state = .negotiating
-            peripheral.discoverServices([CBUUID(string: QNProtocol.gattServiceUUID)])
+            peripheral.discoverServices(QNProtocol.Layout.known.map { CBUUID(string: $0.service) })
         }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager,
+                                    didFailToConnect peripheral: CBPeripheral,
+                                    error: Error?) {
+        Task { @MainActor in self.connectionLost(peripheral) }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager,
                                     didDisconnectPeripheral peripheral: CBPeripheral,
                                     error: Error?) {
-        Task { @MainActor in
-            self.log("весы отключились")
-            self.peripheral = nil
-            self.writeCharacteristic = nil
-            // Весы засыпают после взвешивания — сразу возвращаемся к прослушиванию
-            // эфира, чтобы следующее взвешивание подхватилось само.
-            self.startSearching()
-        }
+        Task { @MainActor in self.connectionLost(peripheral) }
     }
 }
 
@@ -302,12 +401,18 @@ extension ScaleManager: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         Task { @MainActor in
-            for service in peripheral.services ?? [] {
-                peripheral.discoverCharacteristics(
-                    [CBUUID(string: QNProtocol.notifyCharacteristicUUID),
-                     CBUUID(string: QNProtocol.writeCharacteristicUUID)],
-                    for: service)
+            guard peripheral === self.peripheral else { return }
+            let services = peripheral.services ?? []
+            guard let layout = QNProtocol.Layout.pick(from: services.map(\.uuid.uuidString)),
+                  let service = services.first(where: { $0.uuid.uuidString == layout.service })
+            else {
+                // С ошибкой — оборвалась связь, без неё — у весов другой протокол.
+                self.fail(error == nil ? .unsupported : .noAnswer)
+                return
             }
+            self.log("раскладка \(layout.service)")
+            self.layout = layout
+            peripheral.discoverCharacteristics(layout.characteristics.map { CBUUID(string: $0) }, for: service)
         }
     }
 
@@ -315,15 +420,22 @@ extension ScaleManager: CBPeripheralDelegate {
                                 didDiscoverCharacteristicsFor service: CBService,
                                 error: Error?) {
         Task { @MainActor in
+            guard peripheral === self.peripheral, let layout = self.layout else { return }
             for characteristic in service.characteristics ?? [] {
-                switch characteristic.uuid.uuidString.uppercased() {
-                case QNProtocol.notifyCharacteristicUUID:
-                    peripheral.setNotifyValue(true, for: characteristic)
-                case QNProtocol.writeCharacteristicUUID:
-                    self.writeCharacteristic = characteristic
-                default:
-                    break
-                }
+                self.characteristics[characteristic.uuid.uuidString] = characteristic
+            }
+            guard let notify = self.characteristics[layout.notify],
+                  self.characteristics[layout.commands] != nil,
+                  self.characteristics[layout.time] != nil
+            else {
+                self.fail(error == nil ? .unsupported : .noAnswer)
+                return
+            }
+            self.handshake.serviceFound = true
+            // Подписка — последней: в ответ на неё весы сразу здороваются.
+            peripheral.setNotifyValue(true, for: notify)
+            if let indicate = layout.indicate.flatMap({ self.characteristics[$0] }) {
+                peripheral.setNotifyValue(true, for: indicate)
             }
         }
     }
@@ -332,9 +444,12 @@ extension ScaleManager: CBPeripheralDelegate {
                                 didUpdateValueFor characteristic: CBCharacteristic,
                                 error: Error?) {
         guard let data = characteristic.value else { return }
+        let source = characteristic.uuid.uuidString
         Task { @MainActor in
-            self.log("← \(data.hexString)")
-            if let packet = QNProtocol.parse(data) { self.handle(packet) }
+            guard peripheral === self.peripheral else { return }
+            self.log("← \(source) \(data.hexString)")
+            guard source == self.layout?.notify, let packet = QNProtocol.parse(data) else { return }
+            self.handle(packet)
         }
     }
 }

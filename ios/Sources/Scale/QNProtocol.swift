@@ -1,6 +1,7 @@
 import Foundation
 
 /// Протокол весов QN (Qingniu/Yolanda) — то, что удалось снять с Libra CS20C1.
+/// Кадры у всех ревизий одинаковые, отличаются адреса характеристик — см. `Layout`.
 ///
 /// Кадр: `[опкод][длина][версия протокола][...данные...][сумма]`,
 /// где сумма — это сумма всех предыдущих байтов по модулю 256.
@@ -19,13 +20,49 @@ import Foundation
 /// ```
 enum QNProtocol {
 
-    /// Весы рекламируют этот сервис…
+    /// Этот сервис весы рекламируют все, а какой окажется в таблице GATT —
+    /// зависит от ревизии, см. `Layout`.
     static let advertisedServiceUUID = "FFE0"
-    /// …а в таблице GATT у них на самом деле вот этот.
-    static let gattServiceUUID = "FFF0"
-    static let notifyCharacteristicUUID = "FFF1"
-    static let writeCharacteristicUUID = "FFF2"
     static let deviceName = "QN-Scale"
+
+    /// Раскладка характеристик: куда слать команды и откуда ждать данные.
+    struct Layout: Equatable {
+        let service: String
+        /// Данные от весов.
+        let notify: String
+        /// Второй канал от весов. Полезного по нему не приходило, но openScale
+        /// на него подписывается — повторяем, чтобы не отличаться от проверенного.
+        let indicate: String?
+        /// Единицы, синхронизация времени, запрос истории.
+        let commands: String
+        /// Кадр текущего времени 0x02.
+        let time: String
+
+        /// Libra CS20C1: рекламирует FFE0, а работает через FFF0.
+        static let fff0 = Layout(service: "FFF0", notify: "FFF1", indicate: nil,
+                                 commands: "FFF2", time: "FFF2")
+        /// Renpho ES-26M, Smart Scale 226F: FFE0 и в рекламе, и в GATT.
+        static let ffe0 = Layout(service: "FFE0", notify: "FFE1", indicate: "FFE2",
+                                 commands: "FFE3", time: "FFE4")
+
+        /// По порядку предпочтения: FFF0 первым, на нём всё проверено вживую.
+        static let known = [fff0, ffe0]
+
+        static func pick(from services: [String]) -> Layout? {
+            known.first { services.contains($0.service) }
+        }
+
+        var characteristics: [String] {
+            var all = [notify, commands]
+            if time != commands { all.append(time) }
+            if let indicate { all.append(indicate) }
+            return all
+        }
+
+        func characteristic(forOpcode opcode: UInt8) -> String {
+            opcode == 0x02 ? time : commands
+        }
+    }
 
     /// Весы считают время в секундах от 2000-01-01 (смещение как в openScale).
     static let epochOffset: TimeInterval = 946_702_800

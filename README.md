@@ -23,8 +23,9 @@ Kamtron и другие; общее у них то, что в списке Bluet
 
 Три места, где легко застрять:
 
-1. **Реклама врёт про сервис.** Весы объявляют `FFE0`, а работают через `FFF0`:
-   сканировать надо по одному UUID, характеристики брать из другого.
+1. **Реклама врёт про сервис.** Весы объявляют `FFE0`, а работают кто через `FFF0`
+   (Libra CS20C1), кто и правда через `FFE0` (Renpho ES-26M): сканировать надо по `FFE0`,
+   а характеристики брать из того сервиса, который найдётся после подключения.
 2. **Запись только `withResponse`.** `FFF2` объявлена как `write`; записи «без ответа»
    весы молча игнорируют, и рукопожатие выглядит непринятым.
 3. **Без синхронизации времени поток измерений не начинается вообще** — весы отвечают
@@ -41,7 +42,8 @@ cd ios && xcodegen generate && open Libra.xcodeproj
 
 Проект собирается [xcodegen](https://github.com/yonaskolb/XcodeGen)'ом из `project.yml`;
 подставьте свой `DEVELOPMENT_TEAM` и запускайте на устройстве — в симуляторе
-нет Bluetooth, и проверить приложение там нельзя.
+нет Bluetooth, и проверить приложение там нельзя. Обмен с весами проверяется без
+устройства: `./scripts/scale-tests.sh` гоняет настоящий `ScaleManager` на поддельном радио.
 
 Состав тела считается уравнением, выведенным именно для весов «нога–нога»
 (Lu et al., Nutrition Journal 2015, сверка по DXA, n=554), вода — 73% тощей массы,
@@ -79,8 +81,10 @@ Reverse-engineered BLE protocol of Qingniu (QN) smart scales — sold as Libra, 
 FitIndex, Kamtron and others, all advertising as `QN-Scale` — plus a SwiftUI iPhone app
 replacing the stock Feelfit application.
 
-Key findings, in case you are debugging your own: the scale **advertises service `FFE0`
-but implements `FFF0`**; the write characteristic `FFF2` accepts **write-with-response
+Key findings, in case you are debugging your own: every scale **advertises service `FFE0`,
+but some implement `FFF0` instead** (Libra CS20C1), while others really use `FFE0` with
+`FFE1` / `FFE3` / `FFE4` (Renpho ES-26M) — same frames, different addresses; on `FFF0`
+scales the write characteristic `FFF2` accepts **write-with-response
 only**, silently ignoring write-without-response; and the measurement stream never starts
 until the host completes the **time synchronisation** (`0x02` and `0x20` frames), even
 though the scale acknowledges the unit configuration before that. Weight lives in bytes

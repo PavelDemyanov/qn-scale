@@ -14,12 +14,13 @@ struct ConnectSheet: View {
     @State private var searchedTooLong = false
     @State private var timeout: Task<Void, Never>?
 
-    private enum Step { case blocked, searching, notFound, found, handshake, done }
+    private enum Step { case blocked, searching, notFound, found, handshake, failed, done }
 
     private var step: Step {
         if scale.handshake.allDone { return .done }
         if !scale.pairingMode { return .handshake }
         if scale.state == .bluetoothOff || scale.state == .unauthorized { return .blocked }
+        if scale.failure != nil { return .failed }
         if scale.candidateName != nil { return .found }
         return searchedTooLong ? .notFound : .searching
     }
@@ -47,7 +48,7 @@ struct ConnectSheet: View {
             if step == .found {
                 foundCard.padding(.top, 20)
             }
-            if step == .notFound || step == .blocked {
+            if hasWaysOut {
                 waysOut.padding(.top, 22)
             }
             if step == .handshake || step == .done {
@@ -56,7 +57,7 @@ struct ConnectSheet: View {
 
             Spacer()
 
-            if step != .notFound && step != .blocked {
+            if !hasWaysOut {
                 ActionButton(title: buttonTitle) {
                     switch step {
                     case .found: scale.confirmPairing()
@@ -95,7 +96,7 @@ struct ConnectSheet: View {
         }
         .onDisappear {
             timeout?.cancel()
-            if scale.pairingMode { scale.cancelPairing() }
+            scale.cancelPairing()
         }
         .onChange(of: scale.candidateName) { _, name in
             if name != nil { searchedTooLong = false }
@@ -105,8 +106,10 @@ struct ConnectSheet: View {
         }
     }
 
-    /// Что делать, если весов нет под рукой. Раньше из этого экрана вёл
-    /// единственный выход — «Отмена», и приложение оставалось пустым.
+    private var hasWaysOut: Bool { step == .notFound || step == .blocked || step == .failed }
+
+    /// Что делать, если весов нет под рукой или с ними не вышло. Раньше из этого
+    /// экрана вёл единственный выход — «Отмена», и приложение оставалось пустым.
     private var waysOut: some View {
         VStack(spacing: 10) {
             Button(L("Search again")) {
@@ -164,6 +167,8 @@ struct ConnectSheet: View {
         case .searching: return L("Searching for scale…")
         case .found: return L("Scale found")
         case .handshake: return L("Connecting")
+        case .failed:
+            return scale.failure == .unsupported ? L("This scale isn't supported yet") : L("The scale stopped responding")
         case .done: return L("Scale saved")
         }
     }
@@ -175,13 +180,17 @@ struct ConnectSheet: View {
         case .searching: return L("Step on the scale to wake it up — while it's asleep it stays invisible over Bluetooth.")
         case .found: return L("This is the one if zeros are lit on its display right now.")
         case .handshake: return L("Setting the units and syncing the time — without this the scale won't start sending weight.")
+        case .failed:
+            return scale.failure == .unsupported
+                ? L("It shows up as QN-Scale but uses a protocol the app doesn't know. You can still add weights by hand.")
+                : L("Close other apps that use the scale, step on it so it wakes up, and search again.")
         case .done: return L("The app will connect to it on its own as soon as you step on it.")
         }
     }
 
     private var buttonTitle: String {
         switch step {
-        case .blocked, .notFound: return L("Searching…")
+        case .blocked, .notFound, .failed: return L("Searching…")
         case .searching: return L("Searching…")
         case .found: return L("Connect")
         case .handshake: return L("Connecting…")
@@ -207,7 +216,7 @@ struct ConnectSheet: View {
 
     private var stepsCard: some View {
         VStack(spacing: 0) {
-            stepRow(L("FFF0 service found"), "0x12", scale.handshake.serviceFound)
+            stepRow(L("Scale service found"), scale.layout?.service ?? "GATT", scale.handshake.serviceFound)
             RowSeparator()
             stepRow(L("Units — kilograms"), "0x13", scale.handshake.unitsConfigured)
             RowSeparator()
