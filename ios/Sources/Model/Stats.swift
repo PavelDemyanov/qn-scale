@@ -68,7 +68,10 @@ struct Stats {
     var slope: Double? {
         guard let last else { return nil }
         let from = last.date.addingTimeInterval(-30 * Self.day)
-        let pts = items.filter { $0.date >= from }
+        // С конца, а не перебором: история по возрастанию даты, и ради тридцати
+        // дней незачем читать из хранилища тысячи старых записей.
+        let start = items.lastIndex { $0.date < from }.map { $0 + 1 } ?? 0
+        let pts = items[start...]
         guard pts.count >= 3 else { return nil }
         var sx = 0.0, sy = 0.0, sxy = 0.0, sxx = 0.0
         let m = Double(pts.count)
@@ -203,6 +206,9 @@ struct Stats {
         cal.firstWeekday = 2
         let today = cal.startOfDay(for: Date())
         guard let monday = cal.dateInterval(of: .weekOfYear, for: today)?.start else { return [] }
+        // Ищем с понедельника, а не с начала истории: дни без взвешивания
+        // перебирали бы её целиком, семь раз за показ карточки.
+        let start = items.lastIndex { $0.date < monday }.map { $0 + 1 } ?? 0
         return (0..<7).map { i -> DayBar in
             let date = cal.date(byAdding: .day, value: i, to: monday) ?? monday
             // Через Fmt — там локаль берётся из языка ПРИЛОЖЕНИЯ, а не телефона:
@@ -210,7 +216,7 @@ struct Stats {
             let weekday = Fmt.weekday(date)
             let future = date > today
             let isToday = cal.isDate(date, inSameDayAs: today)
-            guard let idx = items.firstIndex(where: { cal.isDate($0.date, inSameDayAs: date) }) else {
+            guard let idx = items[start...].firstIndex(where: { cal.isDate($0.date, inSameDayAs: date) }) else {
                 return DayBar(id: i, weekday: weekday, date: date, delta: nil,
                               isFuture: future, isToday: isToday)
             }

@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Environment(ScaleManager.self) private var scale
     @Environment(HealthStore.self) private var health
     @Environment(\.modelContext) private var context
+    @Environment(\.pane) private var pane
 
     let items: [WeighIn]
     let onSearchScale: () -> Void
@@ -22,39 +23,84 @@ struct SettingsView: View {
     private var stats: Stats { Stats(items: items, goal: settings.goalWeight) }
 
     var body: some View {
-        @Bindable var s = settings
-
-        List {
-            languageSection
-            scaleSection
-            goalSection
-            chartSection
-            healthSection
-            remindersSection
-            profileSection
-            appearanceSection
-
-            // Пример истории — обычная функция, а не отладочный режим: пока
-            // весов нет, без него приложение выглядит пустым и понять, что оно
-            // умеет, невозможно.
-            Section {
-                if hasSample {
-                    Button(L("Remove sample history"), role: .destructive, action: onRemoveSample)
-                } else {
-                    Button(L("Load sample history"), action: onLoadSample)
+        Group {
+            if pane.shape == .wide {
+                // Книжкой: два списка по сторонам сгиба. Один список во всю
+                // ширину разводил бы подпись и её переключатель по разным
+                // половинам телефона.
+                FoldColumns(fills: true) {
+                    column {
+                        setupSections
+                        appearanceSection
+                    }
+                } trailing: {
+                    column {
+                        dataSections
+                        sampleSection
+                        aboutSection
+                    }
                 }
-            } header: {
-                Text(L("Sample history"))
-            } footer: {
-                Text(L("Example weigh-ins for 126 days: they show what the charts, the goal and the forecast look like before you have a scale. They are marked in the app and removed with one tap."))
-            }
-
-            Section {
-                Button(L("Run setup again"), action: onRestartOnboarding)
-                LabeledContent(L("Version"), value: "1.0 (2)")
+                .listBackdrop()
+            } else {
+                List {
+                    setupSections
+                    dataSections
+                    appearanceSection
+                    sampleSection
+                    aboutSection
+                }
+                .contentMargins(.horizontal, pane.shape == .tall ? 64 : nil, for: .scrollContent)
             }
         }
         .navigationTitle(L("Settings"))
+    }
+
+    private func column<C: View>(@ViewBuilder _ sections: () -> C) -> some View {
+        // Верхний отступ — свой: перед группой без заголовка система то ставит
+        // 35 пунктов, то нет (после поворота ставит, при запуске нет), и левый
+        // список вставал ниже правого.
+        List { sections() }
+            .contentMargins(.top, 0, for: .scrollContent)
+            .columnList()
+    }
+
+    @ViewBuilder
+    private var setupSections: some View {
+        languageSection
+        scaleSection
+        goalSection
+        chartSection
+    }
+
+    @ViewBuilder
+    private var dataSections: some View {
+        healthSection
+        remindersSection
+        profileSection
+    }
+
+    /// Пример истории — обычная функция, а не отладочный режим: пока весов
+    /// нет, без него приложение выглядит пустым и понять, что оно умеет,
+    /// невозможно.
+    private var sampleSection: some View {
+        Section {
+            if hasSample {
+                Button(L("Remove sample history"), role: .destructive, action: onRemoveSample)
+            } else {
+                Button(L("Load sample history"), action: onLoadSample)
+            }
+        } header: {
+            Text(L("Sample history"))
+        } footer: {
+            Text(L("Example weigh-ins for 126 days: they show what the charts, the goal and the forecast look like before you have a scale. They are marked in the app and removed with one tap."))
+        }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            Button(L("Run setup again"), action: onRestartOnboarding)
+            LabeledContent(L("Version"), value: "1.0 (2)")
+        }
     }
 
     // MARK: - Весы
@@ -123,6 +169,7 @@ struct SettingsView: View {
     }
 
     private var goalFooter: String {
+        let stats = stats
         guard settings.showForecast, stats.goalDate != nil else {
             return L("The goal line will appear on the chart.")
         }
@@ -168,6 +215,8 @@ struct SettingsView: View {
 
     private var healthSection: some View {
         @Bindable var s = settings
+        // Один раз на раздел: это перебор всей истории.
+        let frozen = frozen
         return Section {
             Toggle(L("Save to Health"), isOn: $s.healthEnabled)
                 .disabled(!health.isAvailable)
@@ -296,56 +345,25 @@ struct ProfileEditorView: View {
     private enum Field { case height, calibration }
 
     var body: some View {
-        @Bindable var s = settings
-        Form {
-            Section {
-                LabeledContent(L("Height")) {
-                    HStack {
-                        TextField(L("cm"), value: $s.profile.heightCm, format: .number)
-                            .keyboardType(.decimalPad)
-                            .multilineTextAlignment(.trailing)
-                            .focused($focus, equals: .height)
-                        Text(L("cm")).foregroundStyle(.secondary)
-                    }
+        FoldScreen { shape in
+            if shape == .wide {
+                // Книжкой — как и сами настройки: подпись и её значение не
+                // должны оказаться по разные стороны сгиба.
+                FoldColumns(fills: true) {
+                    Form { bodySection }.columnList()
+                } trailing: {
+                    Form { fatSections }.columnList()
                 }
-                DatePicker(L("Date of birth"), selection: $s.profile.birthDate,
-                           in: ...Date(), displayedComponents: .date)
-                Picker(L("Sex"), selection: $s.profile.isMale) {
-                    Text(L("Male")).tag(true)
-                    Text(L("Female")).tag(false)
+                .listBackdrop()
+            } else {
+                Form {
+                    bodySection
+                    fatSections
                 }
-            } header: {
-                Text(L("Body"))
-            } footer: {
-                Text(L("Height, age and sex are needed to calculate body fat from impedance."))
-            }
-
-            Section {
-                Picker(L("Fat formula"), selection: $s.profile.fatFormula) {
-                    ForEach(FatFormula.allCases) { Text($0.title).tag($0) }
-                }
-            } header: {
-                Text(L("Formula"))
-            } footer: {
-                Text(formulaFooter)
-            }
-
-            Section {
-                LabeledContent(L("Body fat offset")) {
-                    HStack {
-                        TextField("0", value: $s.profile.fatCalibration, format: .number)
-                            .keyboardType(.numbersAndPunctuation)
-                            .multilineTextAlignment(.trailing)
-                            .focused($focus, equals: .calibration)
-                        Text(L("pp")).foregroundStyle(.secondary)
-                    }
-                }
-            } header: {
-                Text(L("Calibration"))
-            } footer: {
-                Text(L("Body fat is an estimate from impedance, not a measurement. If you have something you trust more (DXA, InBody), shift the calculation by the needed number of percentage points."))
+                .contentMargins(.horizontal, shape == .tall ? 64 : nil, for: .scrollContent)
             }
         }
+        .steadyBar()
         .navigationTitle(L("Profile"))
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.immediately)
@@ -354,6 +372,61 @@ struct ProfileEditorView: View {
                 Spacer()
                 Button(L("Done")) { focus = nil }.fontWeight(.semibold)
             }
+        }
+    }
+
+    private var bodySection: some View {
+        @Bindable var s = settings
+        return Section {
+            LabeledContent(L("Height")) {
+                HStack {
+                    TextField(L("cm"), value: $s.profile.heightCm, format: .number)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focus, equals: .height)
+                    Text(L("cm")).foregroundStyle(.secondary)
+                }
+            }
+            DatePicker(L("Date of birth"), selection: $s.profile.birthDate,
+                       in: ...Date(), displayedComponents: .date)
+            Picker(L("Sex"), selection: $s.profile.isMale) {
+                Text(L("Male")).tag(true)
+                Text(L("Female")).tag(false)
+            }
+        } header: {
+            Text(L("Body"))
+        } footer: {
+            Text(L("Height, age and sex are needed to calculate body fat from impedance."))
+        }
+    }
+
+    @ViewBuilder
+    private var fatSections: some View {
+        @Bindable var s = settings
+        Section {
+            Picker(L("Fat formula"), selection: $s.profile.fatFormula) {
+                ForEach(FatFormula.allCases) { Text($0.title).tag($0) }
+            }
+        } header: {
+            Text(L("Formula"))
+        } footer: {
+            Text(formulaFooter)
+        }
+
+        Section {
+            LabeledContent(L("Body fat offset")) {
+                HStack {
+                    TextField("0", value: $s.profile.fatCalibration, format: .number)
+                        .keyboardType(.numbersAndPunctuation)
+                        .multilineTextAlignment(.trailing)
+                        .focused($focus, equals: .calibration)
+                    Text(L("pp")).foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text(L("Calibration"))
+        } footer: {
+            Text(L("Body fat is an estimate from impedance, not a measurement. If you have something you trust more (DXA, InBody), shift the calculation by the needed number of percentage points."))
         }
     }
 

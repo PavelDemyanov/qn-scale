@@ -56,43 +56,20 @@ struct WeightBrush: View {
     private func draw(_ ctx: inout GraphicsContext, size: CGSize) {
         let w = Double(size.width), h = Double(size.height)
         guard w > 2, h > 6 else { return }
-        let s = model.snapshot
-
-        // 1. Мини-превью ВСЕЙ истории. Его может не быть (одно измерение), а
-        //    бегунок с ручками обязан нарисоваться всё равно: за него берутся.
-        if s.overview.count > 1 {
-            var run: [CGPoint] = []
-            func flush() {
-                defer { run.removeAll(keepingCapacity: true) }
-                guard run.count > 1 else { return }
-                var p = Path()
-                p.addLines(run)
-                ctx.stroke(p, with: .color(palette.fg3),
-                           style: StrokeStyle(lineWidth: 1.2, lineJoin: .round))
-            }
-            for (i, pt) in s.overview.enumerated() {
-                // Рвётся по тому же правилу, что большой график: перерыв в
-                // истории обязан быть виден и в щётке — по ней и ищут, куда
-                // смотреть.
-                if i < s.overviewBreaks.count, s.overviewBreaks[i] { flush() }
-                run.append(CGPoint(x: pt.x * w, y: h - 4 - pt.y * (h - 8)))
-            }
-            flush()
-        }
-
-        // 2–3. Бегунок берётся ТОЙ ЖЕ структурой, по которой считается
-        //      попадание пальца: две арифметики разъехались бы на первой правке.
+        // Бегунок берётся ТОЙ ЖЕ структурой, по которой считается попадание
+        // пальца: две арифметики разъехались бы на первой правке.
         let l = BrushLayout(window: model.window, width: w)
         let accent = palette.blue
-        ctx.fill(Path(CGRect(x: 0, y: 0, width: Swift.max(0, l.lo), height: h)),
-                 with: .color(palette.bg.opacity(0.7)))
-        ctx.fill(Path(CGRect(x: l.hi, y: 0, width: Swift.max(0, w - l.hi), height: h)),
-                 with: .color(palette.bg.opacity(0.7)))
-        ctx.fill(Path(CGRect(x: l.lo, y: 0,
-                             width: Swift.max(0, l.hi - l.lo), height: h)),
-                 with: .color(accent.opacity(0.16)))
+        var outside = Path(CGRect(x: 0, y: 0, width: Swift.max(0, l.lo), height: h))
+        outside.addRect(CGRect(x: l.hi, y: 0, width: Swift.max(0, w - l.hi), height: h))
+        let inside = Path(CGRect(x: l.lo, y: 0, width: Swift.max(0, l.hi - l.lo), height: h))
 
-        // 4. Раздутый до пола бегунок про ширину окна ВРЁТ — значит настоящее
+        // 1. Подложки — ПОД линией. Пока затемнение ложилось сверху, от
+        //    контраста линии вне окна оставалось 1,19 к одному.
+        ctx.fill(outside, with: .color(palette.bg.opacity(0.5)))
+        ctx.fill(inside, with: .color(accent.opacity(0.12)))
+
+        // 2. Раздутый до пола бегунок про ширину окна ВРЁТ — значит настоящее
         //    окно обязано быть видно внутри него. Заметность метки РАСТЁТ
         //    ВМЕСТЕ С ВРАНЬЁМ, а не включается порогом: порог читается как
         //    поломка («полоска меняет цвет, когда ползунки сближаются»).
@@ -100,14 +77,49 @@ struct WeightBrush: View {
             let thumb = l.hi - l.lo
             let tw = Swift.max(1.5, l.trueHi - l.trueLo)
             let lie = thumb > 0 ? Swift.min(Swift.max(1 - tw / thumb, 0), 1) : 0
-            ctx.fill(Path(CGRect(x: l.trueLo, y: 0, width: tw, height: h)),
-                     with: .color(accent.opacity(0.55 * lie)))
+            // Только МЕЖДУ капсулами: из-под ручки метка торчала двумя
+            // уголками, и это читалось как ошибка рисования.
+            let half = BrushLayout.handle / 2
+            let x0 = Swift.max(l.trueLo, l.capLo + half), x1 = Swift.min(l.trueLo + tw, l.capHi - half)
+            if x1 > x0 {
+                ctx.fill(Path(CGRect(x: x0, y: 0, width: x1 - x0, height: h)),
+                         with: .color(accent.opacity(0.55 * lie)))
+            }
         }
+
+        // 3. Миниатюра ВСЕЙ истории: вне окна серая, в окне синяя. Её может не
+        //    быть (одно измерение), а бегунок с ручками рисуется всё равно.
+        let s = model.snapshot.overview.strokes(width: w, height: h)
+        curve(ctx, s, clip: outside, height: h, line: palette.fg2, fill: palette.fg2.opacity(0.23))
+        curve(ctx, s, clip: inside, height: h, line: accent, fill: accent.opacity(0.20))
 
         // Центры капсул берём У ГЕОМЕТРИИ: своим зажимом рисование увело бы
         // ручку из её же зоны захвата.
         handle(&ctx, at: l.capLo, h: h, color: accent)
         handle(&ctx, at: l.capHi, h: h, color: accent)
+    }
+
+    /// Одна и та же линия рисуется дважды — своим цветом по каждую сторону
+    /// границы окна; отсечка режет её ровно на краю бегунка.
+    private func curve(_ ctx: GraphicsContext, _ s: WeightOverview.Strokes, clip: Path,
+                       height h: Double, line: Color, fill: Color) {
+        guard let first = s.all.first, let last = s.all.last else { return }
+        var c = ctx
+        c.clip(to: clip)
+        var area = Path()
+        area.move(to: CGPoint(x: first.x, y: h))
+        for p in s.all { area.addLine(to: p) }
+        area.addLine(to: CGPoint(x: last.x, y: h))
+        area.closeSubpath()
+        c.fill(area, with: .linearGradient(Gradient(colors: [fill, fill.opacity(0)]),
+                                           startPoint: .zero, endPoint: CGPoint(x: 0, y: h)))
+        var whole = Path()
+        whole.addLines(s.all)
+        c.stroke(whole, with: .color(line),
+                 style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        var forecast = Path()
+        forecast.addLines(s.forecast)
+        c.stroke(forecast, with: .color(line), style: StrokeStyle(lineWidth: 1.2, dash: [2, 3]))
     }
 
     /// Ручка — КАПСУЛА с насечкой, а не линия в 2 pt: за линию не «хватаются»,

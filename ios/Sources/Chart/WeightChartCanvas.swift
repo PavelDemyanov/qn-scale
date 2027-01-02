@@ -10,6 +10,8 @@ struct WeightChartCanvas: View, Equatable {
     /// Та же метка на кривой жира — иначе непонятно, к какой её точке относится
     /// процент в шапке.
     var markerFatPoint: CGPoint?
+    /// И на средней линии — у неё в шапке своё число.
+    var markerAveragePoint: CGPoint?
     let markerHeld: Bool
     let showGoalLine: Bool
     let showForecast: Bool
@@ -24,6 +26,7 @@ struct WeightChartCanvas: View, Equatable {
         a.plot.stamp == b.plot.stamp && a.palette == b.palette
             && a.markerX == b.markerX && a.markerPoint == b.markerPoint
             && a.markerFatPoint == b.markerFatPoint
+            && a.markerAveragePoint == b.markerAveragePoint
             && a.markerHeld == b.markerHeld && a.lineWidth == b.lineWidth
             && a.showDeltas == b.showDeltas
             && a.showAxis == b.showAxis && a.showGoalLine == b.showGoalLine
@@ -49,16 +52,21 @@ struct WeightChartCanvas: View, Equatable {
                 // Подписи рисуются ЗДЕСЬ, а не отдельными Text: иначе на каждом
                 // кадре протяжки идёт форматирование и перелэйаут восьми вьюх.
                 for v in ticks {
+                    // Цель часто стоит ровно на засечке: зелёная подпись поверх
+                    // серой того же числа давала грязный двойной контур.
+                    if showGoalLine, plot.goalInRange, abs(plot.y(v) - plot.goalY) < 12 { continue }
                     let t = ctx.resolve(Text(Fmt.n(v, 1))
                         .font(.system(size: 10.5).monospacedDigit())
-                        .foregroundStyle(palette.fg3))
-                    ctx.draw(t, at: CGPoint(x: size.width - 2, y: plot.y(v)), anchor: .trailing)
+                        .foregroundStyle(palette.fg2))
+                    ctx.draw(t, at: CGPoint(x: size.width - plot.padding.labelTrailing, y: plot.y(v)),
+                             anchor: .trailing)
                 }
                 if showGoalLine, plot.goalInRange {
                     let t = ctx.resolve(Text(Fmt.n(plot.stamp.goal, 1))
                         .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                         .foregroundStyle(palette.green))
-                    ctx.draw(t, at: CGPoint(x: size.width - 2, y: plot.goalY), anchor: .trailing)
+                    ctx.draw(t, at: CGPoint(x: size.width - plot.padding.labelTrailing, y: plot.goalY),
+                             anchor: .trailing)
                 }
                 // Шкала жира — СЛЕВА и оранжевым, чтобы её не спутать с
                 // килограммами справа. Своих засечек она не рисует: вторая
@@ -68,18 +76,24 @@ struct WeightChartCanvas: View, Equatable {
                         let t = ctx.resolve(Text(Fmt.n(v, 1))
                             .font(.system(size: 10.5).monospacedDigit())
                             .foregroundStyle(palette.orange.opacity(0.85)))
-                        ctx.draw(t, at: CGPoint(x: 2, y: plot.fatY(v)), anchor: .leading)
+                        ctx.draw(t, at: CGPoint(x: plot.padding.labelLeading, y: plot.fatY(v)), anchor: .leading)
                     }
                 }
-                for i in 0..<3 {
-                    let d = plot.t0.addingTimeInterval(plot.t1.timeIntervalSince(plot.t0) * Double(i) / 2)
-                    let t = ctx.resolve(Text(Fmt.shortDayMonth(d))
+                let span = plot.t1.timeIntervalSince(plot.t0)
+                // Ширина ВСЕГО полотна, а не полосы линии: иначе кнопка «Жир»,
+                // отнимая место под свою шкалу, меняла бы и число дат.
+                let dates = WeightAxis.dateLabels(width: Double(size.width), days: span / WeightTimeline.day)
+                for i in 0..<dates {
+                    let d = plot.t0.addingTimeInterval(span * Double(i) / Double(dates - 1))
+                    let t = ctx.resolve(Text(Fmt.axisDate(d, span: span))
                         .font(.system(size: 10.5))
-                        .foregroundStyle(palette.fg3))
+                        .foregroundStyle(palette.fg2))
                     // Отсчёт от НАЧАЛА полосы линии: с включённым жиром слева
                     // стоит своя колонка подписей, и прежний абсолютный порог
-                    // 27 клал первую дату прямо на проценты.
-                    let lead = plot.plot.minX + 25
+                    // 27 клал первую дату прямо на проценты. Во весь экран
+                    // полоса начинается от края стекла — там добавлен отступ
+                    // подписей.
+                    let lead = Swift.max(plot.plot.minX + 25, plot.padding.labelLeading + 23)
                     let x = Swift.min(Swift.max(plot.x(d), lead), Swift.max(lead, plot.plot.maxX - 7))
                     ctx.draw(t, at: CGPoint(x: x, y: size.height - 8), anchor: .center)
                 }
@@ -119,9 +133,19 @@ struct WeightChartCanvas: View, Equatable {
             // Жир — ПОД весом: вес главный, и перекрывать его вторым рядом
             // нельзя. Заливки у жира нет намеренно — две заливки на одном
             // кадре мешают читать обе.
+            //
+            // Средний жир — тот же цвет, потому что это та же величина, но
+            // линия ТОЛЩЕ, а дневная рядом с ней тоньше: различает их форма, а
+            // не один оттенок. В тёмной теме дневная ещё и бледнее; в светлой
+            // нельзя — от контраста оранжевого там и без того остаётся мало.
             if plot.hasFat {
-                c.stroke(plot.fatLine, with: .color(palette.orange),
-                         style: StrokeStyle(lineWidth: lineWidth * 0.8, lineCap: .round, lineJoin: .round))
+                let both = !plot.fatAverageLine.isEmpty
+                let dim = both && palette == .dark
+                c.stroke(plot.fatLine, with: .color(palette.orange.opacity(dim ? 0.55 : 1)),
+                         style: StrokeStyle(lineWidth: lineWidth * (both ? 0.65 : 0.8),
+                                            lineCap: .round, lineJoin: .round))
+                c.stroke(plot.fatAverageLine, with: .color(palette.orange),
+                         style: StrokeStyle(lineWidth: lineWidth * 1.25, lineCap: .round, lineJoin: .round))
             }
             // Интерполяция — серым и тоньше: на этом отрезке взвешиваний не
             // было, и выдавать домысел за данные нельзя.
@@ -211,7 +235,7 @@ struct WeightChartCanvas: View, Equatable {
                 v.addLine(to: CGPoint(x: mx, y: Swift.max(8, size.height - 28)))
                 c.stroke(v, with: .color(palette.fg3), lineWidth: 1)
             }
-            if let fp = markerFatPoint {
+            for fp in [markerFatPoint, markerAveragePoint].compactMap({ $0 }) {
                 let r: CGFloat = markerHeld ? 5.5 : 4
                 let box = CGRect(x: fp.x - r, y: fp.y - r, width: r * 2, height: r * 2)
                 c.fill(Path(ellipseIn: box), with: .color(palette.orange))

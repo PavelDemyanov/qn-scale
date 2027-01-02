@@ -349,6 +349,335 @@ do {
           "две точки — прямая")
 }
 
+// MARK: Раскладка вокруг сгиба iPhone Duo
+
+do {
+    // Обычный iPhone и внешний экран Duo (в обоих положениях) — одна колонка.
+    check(Pane(width: 402, height: 0).shape == .narrow, "iPhone — узкая раскладка")
+    check(Pane(width: 382, height: 0).shape == .narrow, "внешний экран Duo — узкая раскладка")
+    check(Pane().shape == .narrow, "до первого замера — узкая раскладка")
+
+    // Внутренний экран книжкой: сгиб посередине ОКНА, а справа 84 pt занимает
+    // система, поэтому колонки не равны, зато стык лежит ровно на сгибе.
+    let book = Pane(width: 867, height: 557, foldX: 475.5)
+    let c = book.columns
+    check(book.shape == .wide, "книжкой — две колонки")
+    check(near(Pane.margin + c.leading + Pane.gutter / 2, 475.5), "стык колонок лежит на сгибе")
+    check(near(c.leading + c.trailing + 2 * Pane.margin + Pane.gutter, 867), "колонки занимают всё место")
+    check(min(c.leading, c.trailing) >= Pane.minColumn, "обе колонки не уже минимума")
+
+    // Сгиб неизвестен или прижат к краю — поровну, а не обрубок в 40 pt.
+    let even = Pane(width: 867, height: 557).columns
+    check(near(even.leading, even.trailing), "без сгиба колонки равны")
+    let edge = Pane(width: 867, height: 557, foldX: 100).columns
+    check(near(edge.leading, edge.trailing), "сгиб у края — колонки равны")
+
+    // Повёрнут набок: главное целиком над сгибом.
+    let turned = Pane(width: 669, height: 869, foldY: 393.5)
+    check(turned.shape == .tall, "набок — главное сверху")
+    check(turned.upperHeight < 393.5, "верхняя часть не заходит на сгиб")
+    check(near(Pane(width: 669, height: 800).upperHeight, 400), "без сгиба верхняя часть — половина")
+    check(near(Pane(width: 669, height: 800, foldY: 20).upperHeight, 400), "сгиб у края — половина")
+
+    // Окно решает, сложен ли телефон; замер вкладки — только подробности.
+    typealias M = WindowSpace.Measure
+    let inner = WindowSpace(size: CGSize(width: 951, height: 669), bottom: 34, trailing: 84, foldX: 475.5)
+    let innerTall = WindowSpace(size: CGSize(width: 669, height: 951), top: 82, bottom: 34, foldY: 475.5)
+    let cover = WindowSpace(size: CGSize(width: 466, height: 678), bottom: 34, trailing: 84)
+    let coverSide = WindowSpace(size: CGSize(width: 678, height: 466), leading: 84, bottom: 34)
+    let bookFrame = CGRect(x: 0, y: 82, width: 867, height: 553)
+
+    // Снимок владельца 28.12.2026: на внешнем экране остался замер раскрытого.
+    let stale = M(frame: bookFrame, window: inner.size)
+    check(cover.pane(measured: stale).shape == .narrow, "сложен стоймя с чужим замером — одна колонка")
+    check(coverSide.pane(measured: stale).shape == .narrow, "сложен на боку с чужим замером — одна колонка")
+    check(cover.pane(measured: M(frame: bookFrame, window: cover.size)).shape == .narrow,
+          "сложен, а ширина в замере раскрытая — всё равно одна колонка")
+    check(coverSide.pane(in: CGRect(x: 0, y: 0, width: 678, height: 466)).shape == .narrow,
+          "внешний экран на боку во всю ширину (678) — одна колонка")
+    for (w, h) in [(402.0, 874.0), (874, 402), (440, 956), (956, 440), (375, 667)] {
+        let phone = WindowSpace(size: CGSize(width: w, height: h), top: 62, bottom: 34)
+        check(phone.pane(measured: stale).shape == .narrow, "iPhone \(w)×\(h) — одна колонка")
+    }
+
+    check(inner.pane(measured: stale) == Pane(width: 867, height: 553, foldX: 475.5), "раскрыт — верим замеру")
+    let guess = inner.pane(measured: M(frame: .zero, window: cover.size))
+    check(guess.shape == .wide, "раскрыт с замером внешнего экрана — две колонки")
+    check(near(guess.width, 867) && near(guess.height, 553), "оценка места совпала с замером книжки")
+    check(guess.foldX == 475.5, "сгиб в оценке на месте")
+    check(innerTall.pane(measured: stale).shape == .tall, "повернули, замер прежний — высокая раскладка")
+    check(innerTall.pane(measured: stale).foldY == 393.5, "и сгиб в ней там же, где по замеру")
+    check(innerTall.pane(measured: M(frame: bookFrame, window: innerTall.size)).shape == .tall,
+          "рамка не помещается в окно — замеру не верим")
+
+    // Фон: система примеряет сложенному раскрытый экран.
+    let keeper = WindowKeeper()
+    check(keeper.settle(cover, background: false) == cover, "на экране — как есть")
+    check(keeper.settle(inner, background: true) == cover, "примерка в фоне сложенный не перестраивает")
+    check(keeper.settle(cover, background: true) == cover, "вернули обратно — тот же")
+    check(keeper.settle(inner, background: false) == inner, "раскрыли и открыли — раскрытый")
+    check(keeper.settle(cover, background: true) == cover, "сложили в фоне — сразу сложенный")
+    check(keeper.settle(inner, background: true) == inner, "раскрытому примерили сложенный — вернулся раскрытым")
+    check(WindowKeeper().settle(inner, background: true) == inner, "запуск в фоне — как есть")
+}
+
+// MARK: Миниатюра в щётке
+
+do {
+    let start = Date(timeIntervalSinceReferenceDate: 0)
+    typealias Rec = (date: Date, kg: Double)
+    func at(_ d: Double) -> Date { start.addingTimeInterval(d * day) }
+    func make(_ r: [Rec], forecast: Bool = false, slope: Double? = nil) -> WeightOverview {
+        WeightOverview.build(r, timeline: WeightTimeline(start: r.first?.date ?? start,
+                                                         dataEnd: r.last?.date ?? start,
+                                                         forecast: forecast), slope: slope)
+    }
+    let widths = [170.0, 330, 450, 850, 900]
+
+    // Одиннадцать лет с пропусками: каждый седьмой промежуток — трое суток и
+    // один перерыв в сто. Ровно тот случай, где от линии оставались обрывки.
+    var long: [Rec] = []
+    var d = 0.0
+    var i = 0
+    while d < 4200 {
+        long.append((at(d), 80 + 5 * sin(d / 300) + (i % 2 == 0 ? 0.6 : -0.6)))
+        d += i == 900 ? 100 : (i % 7 == 0 ? 3 : 1)
+        i += 1
+    }
+    let o = make(long)
+    check(o.vertices.count > 100 && o.vertices.count <= WeightOverview.buckets,
+          "вершин не больше корзин", "\(o.vertices.count)")
+    check(zip(o.vertices.dropFirst(), o.vertices).allSatisfy { $0.x > $1.x }, "x миниатюры строго растёт")
+    check(o.vertices.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) }, "вершины в 0…1")
+    check(o.vertices.first?.x == 0 && near(o.vertices.last?.x ?? 0, 1, 1e-12),
+          "линия идёт от первого взвешивания до последнего")
+    for w in widths {
+        let s = o.strokes(width: w, height: 44)
+        // ГЛАВНОЕ: одна ломаная через ВСЕ вершины, от края до края.
+        check(s.all.count == o.vertices.count, "ни одна вершина не потеряна (\(w))", "\(s.all.count)")
+        check(zip(s.all.dropFirst(), s.all).allSatisfy { $0.x > $1.x }, "линия идёт только вправо (\(w))")
+        check(near(Double((s.all.last?.x ?? 0) - (s.all.first?.x ?? 0)), w, 1e-6), "линия во всю ширину (\(w))")
+        check(s.all.allSatisfy { $0.y >= 6 - 1e-9 && $0.y <= 39 + 1e-9 }, "линия не касается краёв полосы (\(w))")
+    }
+
+    // Одиночный выброс не плющит линию, а устойчивое изменение выбросом не считается.
+    var rogue: [Rec] = (0..<100).map { (at(Double($0)), 90 - Double($0) * 0.09) }
+    rogue[40].kg = 52
+    let ry = make(rogue).vertices.map(\.y).sorted()
+    check(ry[95] - ry[5] >= 0.5, "выброс оставляет линии не меньше половины высоты", "\(ry[95] - ry[5])")
+    check(ry[0] == 0, "сам выброс виден у края")
+    let kept: [Rec] = (0..<1000).map { (at(Double($0)), $0 < 60 ? 90 - Double($0) / 6 : 80) }
+    let ky = make(kept).vertices.map(\.y)
+    check(Set(ky.prefix(8)).count == 8, "быстрое похудение не срезано плоской полкой")
+
+    // Плоская история — по середине, а не по нижней кромке.
+    let flat = make((0..<40).map { (at(Double($0)), 81) })
+    check(flat.vertices.allSatisfy { near($0.y, 0.5, 1e-9) }, "плоская история идёт посередине")
+
+    // Мало записей.
+    check(make([]).vertices.isEmpty, "пустая история — пусто")
+    check(make([(at(0), 80)]).vertices.isEmpty, "одна запись — линии нет")
+    check(make([(at(0), 80), (at(0), 81)]).vertices.isEmpty, "две записи в одну секунду — линии нет")
+    let two = make([(at(0), 82), (at(9), 81)])
+    check(two.vertices.map(\.x) == [0, 1] && two.vertices.map(\.y) == [1, 0], "две записи — отрезок во всю ширину")
+    check(two.strokes(width: 900, height: 44).all.count == 2, "две записи — отрезок и в пунктах")
+    check(make([(at(0), 82), (at(0.001), 81)]).vertices.count == 2, "две записи за полторы минуты — отрезок")
+    check(make([(at(0), 82), (at(1), .nan), (at(2), 81)]).vertices.allSatisfy { $0.y.isFinite }, "нечисло не проходит")
+
+    // Прогноз: виден на короткой истории, на длинной — уже пункта, и его нет.
+    let short = make((0..<60).map { (at(Double($0)), 85 - Double($0) * 0.05) }, forecast: true, slope: -0.05)
+    check((short.vertices.last?.x ?? 1) < 1, "линия кончается на данных, а не на прогнозе")
+    let tail = short.strokes(width: 450, height: 44).forecast
+    check(tail.count == 2 && near(Double(tail[1].x), 450, 1e-9), "прогноз доходит до края полосы")
+    check(tail.count == 2 && tail[1].y > tail[0].y + 1, "падающий прогноз идёт вниз, а не вдоль кромки")
+    check(make(long, forecast: true, slope: 0.1).strokes(width: 900, height: 44).forecast.isEmpty,
+          "хвост уже шести пунктов не рисуется")
+    check(make(long, slope: 0.1).forecastY == nil, "без хвоста домена прогноза нет")
+    check(o.strokes(width: 0, height: 44).all.isEmpty && o.strokes(width: 300, height: 5).all.isEmpty,
+          "вырожденный размер — пусто")
+}
+
+// MARK: Средний процент жира
+
+do {
+    let msk = TimeZone(secondsFromGMT: 3 * 3600)!
+    typealias Rec = (date: Date, fat: Double?)
+    func at(_ d: Double, _ h: Double = 8) -> Date {
+        Date(timeIntervalSinceReferenceDate: d * day + (h - 3) * hour)
+    }
+    func series(_ r: [Rec]) -> [FatAverage.Point] { FatAverage.series(r, timeZone: msk) }
+
+    let flat = series((0..<30).map { (at(Double($0)), 19) })
+    check(flat.allSatisfy { near($0.value, 19, 1e-12) }, "ровный жир даёт ровное среднее")
+    check(flat.count == 30 - (FatAverage.minDays - 1), "первые дни без среднего: измерений мало")
+
+    // ГЛАВНОЕ: недельный ход исчезает целиком, в какое бы время дня ни встать
+    // на весы. Окно в 168 часов брало бы один день недели дважды.
+    let week: [Double] = [-1.2, -0.6, 0, 0.3, 0.5, 0.6, 0.4]
+    let wavy: [Rec] = (0..<60).map { i in
+        let f: Double = 19 + week[i % 7]
+        return (at(Double(i), 5 + Double((i * 5) % 7)), f)
+    }
+    let w = series(wavy).dropFirst(4).map(\.value)
+    check((w.max() ?? 1) - (w.min() ?? 0) < 1e-9, "недельный ход погашен")
+
+    let once: [Rec] = [(at(0), 18), (at(1), 20), (at(2), 22)]
+    let many: [Rec] = [(at(0), 18), (at(1), 20), (at(2, 7), 21), (at(2, 8), 22), (at(2, 9), 23)]
+    check(near(series(once).last?.value ?? 0, series(many).last?.value ?? 1, 1e-12),
+          "три взвешивания за день — один голос")
+
+    let holes: [Rec] = [(at(0), 18), (at(0.5), nil), (at(1), 20), (at(2), 22), (at(3), nil), (at(4), 20)]
+    check(series(holes) == series(holes.filter { $0.fat != nil }), "запись без жира среднего не меняет")
+    check(series(holes).last?.breakBefore == false, "запись без жира линию не рвёт")
+    check(series([0, 1, 2, 7].map { (at($0), 19) }).last?.breakBefore == false, "пять дней перерыва — линия цела")
+    check(series([0, 1, 2, 8, 9, 10].map { (at($0), 19) }).last?.breakBefore == true,
+          "общих дней нет — линия рвётся")
+    check(series((0..<9).map { (at(Double($0) * 4), 19) }).isEmpty, "раз в четыре дня — среднего нет")
+    check(series([]).isEmpty, "пустая история — пусто")
+
+    // Новое измерение не перерисовывает прошлое.
+    let all = series(wavy)
+    check((0...wavy.count).allSatisfy { k in
+        let part = series(Array(wavy.prefix(k)))
+        return part == Array(all.prefix(part.count))
+    }, "добавленное измерение не меняет прошлое")
+
+    for id in ["Europe/Moscow", "America/New_York", "Asia/Kolkata", "Australia/Lord_Howe"] {
+        let tz = TimeZone(identifier: id)!
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let base = cal.startOfDay(for: Date(timeIntervalSinceReferenceDate: 0))
+        let zero = FatAverage.dayNumber(base, tz)
+        check((0..<2000).allSatisfy { i in
+            let d = base.addingTimeInterval(Double(i) * day * 1.0371 + 1234)
+            return FatAverage.dayNumber(d, tz) - zero
+                == cal.dateComponents([.day], from: base, to: cal.startOfDay(for: d)).day!
+        }, "номер дня как у календаря, с переводом часов (\(id))")
+    }
+
+    // Размах видимой части: края окна интерполируются, разрыв — нет.
+    let line = [FatAverage.Point(date: at(0), value: 18, breakBefore: true),
+                FatAverage.Point(date: at(4), value: 22, breakBefore: false),
+                FatAverage.Point(date: at(20), value: 30, breakBefore: true)]
+    let e = FatAverage.extent(line, from: at(1), to: at(2))
+    check(near(e?.lo ?? 0, 19, 1e-9) && near(e?.hi ?? 0, 20, 1e-9), "окно между точками видит линию")
+    check(FatAverage.extent(line, from: at(5), to: at(19)) == nil, "в разрыве показывать нечего")
+
+    // Шкала.
+    check(FatAverage.span(raw: nil, average: nil) == nil, "нет ни одной линии — нет шкалы")
+    let only = FatAverage.span(raw: nil, average: (18.9, 19.1))!
+    check(near(only.hi - only.lo, FatAverage.minSpan) && near((only.hi + only.lo) / 2, 19),
+          "дрожь среднего не растянута на весь кадр")
+    let both = FatAverage.span(raw: (18, 20), average: (17.5, 19))!
+    check(both.lo == 17.5 && both.hi == 20, "шкала вмещает обе линии")
+    let raw = FatAverage.span(raw: (18, 18.1), average: nil)!
+    check(raw.lo == 18 && raw.hi == 18.1, "без среднего шкала прежняя")
+    for want in 3...6 {
+        let n = WeightAxis.aligned(lo: only.lo, hi: only.hi, ticks: want)
+        check(n.lo <= only.lo && n.hi >= only.hi
+              && WeightAxis.ticks(lo: n.lo, hi: n.hi, step: n.step).count == want,
+              "шкала среднего ложится на сетку веса (\(want))")
+    }
+}
+
+// MARK: Края экрана
+
+do {
+    typealias Edges = ScreenEdges
+    // Внутренний экран Duo книжкой: числа — из симулятора (iOS 27.1).
+    let book = Edges(size: CGSize(width: 951, height: 669),
+                     corners: .init(topLeading: 55, topTrailing: 55, bottomLeading: 55, bottomTrailing: 55),
+                     safeSides: .init(leading: 0, trailing: 84), occlusions: [])
+    check(book.canvas(68...543) == Edges.Sides(), "полотно на раскрытом Duo — от края до края")
+    check(book.top == Edges.margin && book.bottom == Edges.margin, "сверху и снизу обычное поле")
+    let head = book.row(16...60)
+    check(head.leading == head.trailing && head.leading > 25, "шапка обходит скругление", "\(head.leading)")
+    check(book.row(559...603) == Edges.Sides(leading: Edges.gap, trailing: Edges.gap), "щётка выше скругления")
+
+    // Угол строки не ближе `gap` к дуге стекла — на любой высоте.
+    for r in [39.0, 55, 59, 62] as [CGFloat] {
+        for d in stride(from: CGFloat(0), through: 80, by: 1) {
+            let x = Edges.cornerInset(radius: r, distance: d)
+            let dx = r - x, dy = r - d
+            let inside = dx <= 0 || dy <= 0 || (dx * dx + dy * dy).squareRoot() <= r - Edges.gap + 1e-6
+            // У самой кромки места с зазором нет вовсе — там отступ на весь радиус.
+            check(inside || (dy > r - Edges.gap && x == r), "строка не заходит на угол (r \(r), d \(d))")
+        }
+    }
+    check(Edges.cornerInset(radius: 0, distance: 0) == Edges.gap, "прямой угол — обычный зазор")
+
+    // Внешний экран Duo на боку: камера слева сверху, а у другого бока — справа снизу.
+    let size = CGSize(width: 678, height: 466)
+    let camera = [CGRect(x: 29, y: 29, width: 37, height: 37), CGRect(x: 0, y: 0, width: 84, height: 82)]
+    let a = Edges(size: size, corners: .init(topLeading: 59, topTrailing: 59, bottomLeading: 8, bottomTrailing: 8),
+                  occlusions: camera)
+    check(a.row(16...60).leading == 84, "шапка встаёт правее камеры")
+    check(a.canvas(68...340) == Edges.Sides(), "камера, задевшая полотно краем, ширины не отнимает")
+    check(a.row(356...400).leading == Edges.gap, "щётка внизу камеру не замечает")
+    let b = Edges(size: size, corners: .init(topLeading: 8, topTrailing: 8, bottomLeading: 59, bottomTrailing: 59),
+                  occlusions: camera.map { CGRect(x: 678 - $0.maxX, y: 466 - $0.maxY, width: $0.width, height: $0.height) })
+    check(b.row(422...450).trailing == 84 && b.row(366...410).trailing == 84, "кнопки и щётка левее камеры")
+    check(b.row(16...60) == Edges.Sides(leading: Edges.gap, trailing: Edges.gap), "шапка от края до края")
+
+    // Обычный iPhone на боку: «остров» слева закрыл бы кривую.
+    var phone = Edges(size: CGSize(width: 874, height: 402),
+                      corners: .init(topLeading: 62, topTrailing: 62, bottomLeading: 62, bottomTrailing: 62),
+                      safeBottom: 21, safeSides: .init(leading: 62, trailing: 62),
+                      occlusions: [CGRect(x: 0, y: 142, width: 62, height: 117)])
+    check(phone.canvas(68...276) == Edges.Sides(leading: 62, trailing: 0), "кривая начинается за островом")
+    check(phone.row(16...60).leading < 62, "шапка острова не касается")
+    // Камера раскрытого Duo во время звонка: книжкой вверх ногами щётку она
+    // задевает на два пункта из сорока четырёх, а кнопки — всерьёз.
+    var flipped = book
+    flipped.occlusions = [CGRect(x: 216, y: 611, width: 58, height: 37)]
+    check(flipped.row(569...613).leading == Edges.gap, "задетая краешком щётка места не теряет")
+    check(flipped.row(625...653).leading == 274, "кнопки отходят от камеры")
+    // Набок камера ложится на колонку цифр: полотно отступает, но только если
+    // цифры там есть. У другого бока — то же с весом.
+    var aside = Edges(size: CGSize(width: 669, height: 951), corners: book.corners,
+                      occlusions: [CGRect(x: 21, y: 215, width: 37, height: 58)])
+    check(aside.canvas(68...833, labels: .init(leading: 38, trailing: 38)).leading == 58, "цифры жира не под камерой")
+    check(aside.canvas(68...833, labels: .init(leading: 0, trailing: 38)) == Edges.Sides(), "без цифр — от края до края")
+    aside.occlusions = [CGRect(x: 611, y: 678, width: 37, height: 58)]
+    check(aside.canvas(68...833, labels: .init(leading: 0, trailing: 38)).trailing == 58, "цифры веса не под камерой")
+    // Полоска «Домой» возвращается от касания — кнопки на ней не лежат.
+    var home = book
+    home.safeBottom = 34
+    check(home.bottom == 24, "кнопки выше полоски «Домой»")
+    // Система старше 27.1 о вырезах молчит — остаётся безопасная зона.
+    phone.occlusions = nil
+    check(phone.canvas(68...276) == Edges.Sides(leading: 62, trailing: 62), "без вырезов — безопасная зона")
+    check(phone.bottom == 21, "снизу — безопасная зона")
+    // Стоймя: остров по центру сверху, шапка опускается под него.
+    let up = Edges(size: CGSize(width: 402, height: 874), corners: phone.corners,
+                   occlusions: [CGRect(x: 142, y: 0, width: 117, height: 62)])
+    check(up.top == 62, "шапка под островом")
+}
+
+// MARK: Подписи дат
+
+check(WeightAxis.dateLabels(width: 300, days: 30) == 3 && WeightAxis.dateLabels(width: 479, days: 2) == 3,
+      "в карточке три даты")
+for w in stride(from: 480.0, through: 1400, by: 20) {
+    let n = WeightAxis.dateLabels(width: w, days: 30)
+    // Колонки цифр по бокам отнимают у дат до 80 pt.
+    check(n % 2 == 0 && n >= 4 && (w - 80) / Double(n - 1) >= 110,
+          "на широком экране дат чётное число и им не тесно (\(w))", "\(n)")
+    for days in stride(from: 2.0, through: 12, by: 0.25) {
+        let k = WeightAxis.dateLabels(width: w, days: days)
+        check(k % 2 == 0 && k >= 2 && days / Double(k - 1) >= 1, "даты не повторяются (\(w), \(days))", "\(k)")
+    }
+}
+
+// MARK: Засечки на высоком экране
+
+check(WeightAxis.maxTicks(height: 198) == 5 && WeightAxis.maxTicks(height: 0) == 5, "в карточке засечек не больше пяти")
+check(WeightAxis.maxTicks(height: 450) == 7 && WeightAxis.maxTicks(height: 2000) == 9, "на высоком экране их больше")
+do {
+    let low = WeightAxis.nice(lo: 77.3, hi: 82.9), tall = WeightAxis.nice(lo: 77.3, hi: 82.9, maxTicks: 7)
+    check(tall.hi - tall.lo < low.hi - low.lo, "высокий экран даёт шкалу теснее", "\(tall)")
+}
+
 print(failures == 0
       ? "✅ ядро графика: \(checks) проверок, все прошли"
       : "\(failures) из \(checks) проверок упали")

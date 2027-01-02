@@ -88,40 +88,56 @@ struct RootView: View {
         var id: Int { self == .connect ? 0 : 1 }
     }
 
-    /// Полная высота экрана — от неё считаются высоты шторок, как в макете
-    /// (шторка поиска начинается в 120 пунктах от верха, импорт — в 150, день — в 300).
-    @State private var screenHeight: CGFloat = 874
+    /// Замер вкладки. Живёт здесь, чтобы не обнуляться при смене вкладки.
+    @State private var tabMeasure = WindowSpace.Measure()
+    @State private var keeper = WindowKeeper()
 
-    private func sheetHeight(topInset: CGFloat) -> CGFloat {
-        max(320, screenHeight - topInset)
+    /// На раскрытом экране заголовок мелкий: высоты там меньше, чем на
+    /// телефоне, и крупный отнимал бы её у графиков.
+    private func titleMode(_ window: WindowSpace) -> NavigationBarItem.TitleDisplayMode {
+        window.isUnfolded ? .inline : .automatic
+    }
+
+    /// Высоты шторок — от полной высоты экрана, как в макете (шторка поиска
+    /// начинается в 120 пунктах от верха, импорт — в 150, день — в 300).
+    private func sheetHeight(_ window: WindowSpace, topInset: CGFloat) -> CGFloat {
+        // Внешний и раскрытый книжкой экран Duo низкие: полный отступ сверху
+        // отнял бы место у шагов подключения. А на раскрытом и повёрнутом
+        // шторка в полный рост стояла бы пустой на две трети.
+        let available = window.size.height - (window.size.height < 750 ? 60 : topInset)
+        return max(320, window.isUnfolded ? min(600, available) : available)
     }
 
     var body: some View {
+        // Окно читается прямо при раскладке и дальше передаётся значением —
+        // запоминать его нельзя, см. `WindowSpace`.
+        let background = scenePhase == .background
+        return GeometryReader { proxy in
+            content(keeper.settle(proxy.window(fold: proxy.fold), background: background))
+        }
+        .ignoresSafeArea(.keyboard)
+    }
+
+    private func content(_ window: WindowSpace) -> some View {
         // Панель вкладок — системная: на iOS 26 она сама рисуется «жидким стеклом»
         // и сама отводит место содержимому. Содержимое неактивной вкладки НЕ строится
         // (заглушка обязана быть непустой, иначе SwiftUI убирает кнопку вкладки).
         TabView(selection: $tab) {
-            Group { if tab == .weigh { weighTab } else { Color.clear } }
+            Group { if tab == .weigh { weighTab(window) } else { Color.clear } }
                 .tabItem { Label(Tab.weigh.title, systemImage: Tab.weigh.symbol) }
                 .tag(Tab.weigh)
 
-            Group { if tab == .history { historyTab } else { Color.clear } }
+            Group { if tab == .history { historyTab(window) } else { Color.clear } }
                 .tabItem { Label(Tab.history.title, systemImage: Tab.history.symbol) }
                 .tag(Tab.history)
 
-            Group { if tab == .settings { settingsTab } else { Color.clear } }
+            Group { if tab == .settings { settingsTab(window) } else { Color.clear } }
                 .tabItem { Label(Tab.settings.title, systemImage: Tab.settings.symbol) }
                 .tag(Tab.settings)
         }
-        .background {
-            GeometryReader { proxy in
-                Color.clear
-                    .onAppear { screenHeight = proxy.size.height }
-                    .onChange(of: proxy.size.height) { _, new in screenHeight = new }
-            }
-            .ignoresSafeArea()
-        }
         .ignoresSafeArea(.keyboard)
+        .environment(\.pane, window.pane(measured: tabMeasure))
+        .environment(\.fold, Fold(x: window.foldX, y: window.foldY))
         .onAppear(perform: configure)
         // Пока приложение открыто, оно всё время слушает эфир: наступили на весы —
         // экран взвешивания открывается сам, нажимать ничего не нужно.
@@ -147,48 +163,47 @@ struct RootView: View {
                 // приложение вернётся само, когда весы заснут и отключатся.
                 scale.dismissLiveResult()
             }
+            .environment(\.fold, Fold(x: window.foldX, y: window.foldY))
         }
         .fullScreenCover(isPresented: $showOnboarding) {
             // Шторку поиска онбординг показывает сам: два модальных экрана с одного
             // контроллера UIKit не показывает, и запрос молча терялся.
-            OnboardingView(sheetHeight: sheetHeight(topInset: 120),
+            OnboardingView(sheetHeight: sheetHeight(window, topInset: 120),
                            onFinish: { showOnboarding = false })
+                .environment(\.fold, Fold(x: window.foldX, y: window.foldY))
         }
         .sheet(isPresented: $showManualEntry) {
             ManualWeightSheet(lastWeight: items.last?.weightKg) { weight, date in
                 addManual(weight: weight, date: date)
             }
-            // ОДИН детент, и тот свой. Пара `[.medium, .large]` вела себя не
-            // так, как читается: поле веса получает фокус сразу, а SwiftUI при
-            // фокусе в шторке с несколькими детентами поднимает её на самый
-            // большой — шторка выезжала до половины и тут же прыгала во весь
-            // экран, показывая три строки на пустом листе.
-            .presentationDetents([.height(390)])
         }
         .sheet(item: $sheet) { which in
             switch which {
             case .connect:
                 ConnectSheet()
-                    .presentationDetents([.height(sheetHeight(topInset: 120))])
+                    .presentationDetents([.height(sheetHeight(window, topInset: 120))])
                     .presentationCornerRadius(22)
             case .healthImport:
                 HealthImportSheet(items: items)
-                    .presentationDetents([.height(sheetHeight(topInset: 150))])
+                    .presentationDetents([.height(sheetHeight(window, topInset: 150))])
                     .presentationCornerRadius(22)
             }
         }
         .sheet(item: $selectedDay) { item in
             DaySheet(item: item, delta: delta(for: item)) { delete(item) }
                 // Не `.medium`: на половине экрана «Удалить измерение» уходило
-                // за нижний край, и кнопку было видно только прокруткой.
-                .presentationDetents([.fraction(0.62), .large])
+                // за нижний край, и кнопку было видно только прокруткой. Доли
+                // экрана мало и на низком Duo — поэтому не ниже содержимого.
+                .presentationDetents([.height(min(window.size.height - 40,
+                                                   max(560, window.size.height * 0.62))),
+                                      .large])
                 .presentationDragIndicator(.visible)
         }
     }
 
     // MARK: - Вкладки
 
-    private var weighTab: some View {
+    private func weighTab(_ window: WindowSpace) -> some View {
         NavigationStack {
             ScrollView {
                 MainView(items: items,
@@ -201,7 +216,10 @@ struct RootView: View {
                          onImportHealth: { sheet = .healthImport })
             }
             .background(palette.bg)
+            .readsFrame(into: $tabMeasure, window: window)
+            .steadyBar(cover: window.isCover)
             .navigationTitle(L("Weight"))
+            .navigationBarTitleDisplayMode(titleMode(window))
             // Дата последнего взвешивания — системным подзаголовком под крупным
             // заголовком (iOS 26), а не своей строкой рядом с ним.
             .modifier(NavigationSubtitle(text: lastWeighInLabel))
@@ -215,13 +233,16 @@ struct RootView: View {
         }
     }
 
-    private var historyTab: some View {
+    private func historyTab(_ window: WindowSpace) -> some View {
         NavigationStack {
             HistoryView(items: items, onOpenDay: { selectedDay = $0 },
                         onManualAdd: { showManualEntry = true },
                         onLoadSample: loadSample,
                         onImportHealth: { sheet = .healthImport })
+                .readsFrame(into: $tabMeasure, window: window)
+                .steadyBar(cover: window.isCover)
                 .navigationTitle(L("History"))
+                .navigationBarTitleDisplayMode(titleMode(window))
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Button(L("Add weight manually"), systemImage: "plus") {
@@ -232,7 +253,7 @@ struct RootView: View {
         }
     }
 
-    private var settingsTab: some View {
+    private func settingsTab(_ window: WindowSpace) -> some View {
         NavigationStack {
             SettingsView(items: items,
                          onSearchScale: { sheet = .connect },
@@ -240,6 +261,9 @@ struct RootView: View {
                          onRestartOnboarding: { showOnboarding = true },
                          onLoadSample: loadSample,
                          onRemoveSample: removeSample)
+                .readsFrame(into: $tabMeasure, window: window)
+                .steadyBar(cover: window.isCover)
+                .navigationBarTitleDisplayMode(titleMode(window))
         }
     }
 

@@ -15,10 +15,56 @@ struct LiveWeighView: View {
     private var reading: QNProtocol.Reading? { scale.lastReading }
 
     var body: some View {
+        FoldScreen { shape in
+            switch shape {
+            case .narrow:
+                // Прокрутка — на случай, когда итог с карточкой не помещается:
+                // внешний экран Duo на 200 pt ниже обычного iPhone.
+                ViewThatFits(in: .vertical) {
+                    column
+                    ScrollView { column }
+                }
+                .frame(maxHeight: .infinity)
+                .safeAreaInset(edge: .bottom) { closeButton.padding(.bottom, 8) }
+            case .wide, .tall:
+                // Раскрытый Duo: по одну сторону сгиба — что происходит и
+                // цифра, по другую — итог и кнопка.
+                FoldHalves {
+                    VStack(spacing: 0) {
+                        status
+                        weight.padding(.top, 24)
+                    }
+                    .frame(maxHeight: .infinity)
+                } trailing: {
+                    VStack(spacing: 24) {
+                        result
+                        closeButton
+                    }
+                    .frame(maxWidth: 420, maxHeight: .infinity)
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        .background(palette.bg.ignoresSafeArea())
+        .animation(.smooth, value: scale.state)
+        .animation(.smooth, value: scale.liveWeightKg)
+        .onAppear { pulse = true }
+    }
+
+    private var column: some View {
+        VStack(spacing: 0) {
+            status
+            weight.padding(.top, 24)
+            result.padding(.top, 20)
+        }
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var status: some View {
         VStack(spacing: 0) {
             indicator
-                .padding(.bottom, 34)
-
+                .padding(.bottom, 24)
             Text(scale.state.caption)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(palette.fg)
@@ -28,42 +74,38 @@ struct LiveWeighView: View {
                 .foregroundStyle(palette.fg2)
                 .frame(maxWidth: 280)
                 .padding(.top, 6)
-
-            HStack(alignment: .lastTextBaseline, spacing: 7) {
-                Text(scale.liveWeightKg.map { Fmt.n($0) } ?? "—")
-                    .font(.system(size: 72, weight: .semibold))
-                    .tracking(-2)
-                    .monospacedDigit()
-                    .foregroundStyle(isDone ? palette.fg : palette.fg2)
-                    .contentTransition(.numericText())
-                Text(L("kg"))
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(palette.fg2)
-            }
-            .frame(height: 80)
-            .padding(.top, 30)
-
-            if isDone, let reading {
-                resultCard(reading)
-                    .transition(.opacity)
-            }
-
-            Spacer()
-
-            ActionButton(title: isDone ? L("Done") : L("Cancel"),
-                         kind: isDone ? .primary : .secondary,
-                         action: onClose)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 96)
-        .padding(.bottom, 34)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.bg)
-        // Отступы 96 сверху и 34 снизу в макете — от краёв экрана.
-        .ignoresSafeArea()
-        .animation(.smooth, value: scale.state)
-        .animation(.smooth, value: scale.liveWeightKg)
-        .onAppear { pulse = true }
+    }
+
+    private var weight: some View {
+        HStack(alignment: .lastTextBaseline, spacing: 7) {
+            Text(scale.liveWeightKg.map { Fmt.n($0) } ?? "—")
+                .font(.system(size: 72, weight: .semibold))
+                .tracking(-2)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .foregroundStyle(isDone ? palette.fg : palette.fg2)
+                .contentTransition(.numericText())
+            Text(L("kg"))
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(palette.fg2)
+        }
+        .frame(height: 80)
+    }
+
+    @ViewBuilder
+    private var result: some View {
+        if isDone, let reading {
+            resultCard(reading)
+                .transition(.opacity)
+        }
+    }
+
+    private var closeButton: some View {
+        ActionButton(title: isDone ? L("Done") : L("Cancel"),
+                     kind: isDone ? .primary : .secondary,
+                     action: onClose)
     }
 
     private var indicator: some View {
@@ -124,6 +166,5 @@ struct LiveWeighView: View {
                 .foregroundStyle(palette.fg3)
                 .padding(.top, 12)
         }
-        .padding(.top, 22)
     }
 }

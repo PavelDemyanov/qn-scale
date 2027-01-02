@@ -15,6 +15,10 @@ struct WeightPlot {
         var bottom: CGFloat = 0
         var leading: CGFloat = 0
         var trailing: CGFloat = 0
+        /// От края полотна до цифр шкалы. Во весь экран полотно доходит до
+        /// самого края стекла, и цифрам нужен свой отступ.
+        var labelLeading: CGFloat = 2
+        var labelTrailing: CGFloat = 2
     }
 
     struct Sample: Identifiable {
@@ -47,8 +51,12 @@ struct WeightPlot {
         var dots = false
         var niceScale = false
         var fat = false
+        var fatAverage = false
         var deltas = false
         var smooth = false
+        /// Поля меняются и при том же размере: телефон повернули другим боком,
+        /// и вырез камеры оказался с другой стороны.
+        var padding = Padding()
     }
 
     var stamp = Stamp()
@@ -77,10 +85,12 @@ struct WeightPlot {
     /// Второй ряд — процент жира. Своя шкала: проценты и килограммы несравнимы,
     /// и на общей оси обе кривые расплющило бы в прямые.
     var fatLine = Path()
+    /// Средний жир за неделю — на той же шкале, что и дневной.
+    var fatAverageLine = Path()
     var fatLo = 0.0
     var fatHi = 1.0
     var fatStep = 0.0
-    /// Ряд включён И в окне есть хотя бы одно измерение с жиром.
+    /// Включена хотя бы одна из линий жира, И в окне ей есть что показать.
     var hasFat = false
 
     /// ПОЛОСА ЛИНИИ — без колонки подписей справа. Именно её ширину получает
@@ -169,6 +179,7 @@ struct WeightPlot {
                       pullGoal: Bool, showGoalLine: Bool, showForecast: Bool,
                       showDots: Bool, size: CGSize, padding: Padding,
                       niceScale: Bool = false, showFat: Bool = false,
+                      showFatAverage: Bool = false,
                       showDeltas: Bool = false, smooth: Bool = false) -> WeightPlot {
         var p = WeightPlot()
         p.size = size
@@ -177,7 +188,8 @@ struct WeightPlot {
                         width: size.width, height: size.height, goal: goal,
                         pullGoal: pullGoal, goalLine: showGoalLine,
                         forecast: showForecast, dots: showDots, niceScale: niceScale,
-                        fat: showFat, deltas: showDeltas, smooth: smooth)
+                        fat: showFat, fatAverage: showFatAverage,
+                        deltas: showDeltas, smooth: smooth, padding: padding)
         guard size.width > 1, size.height > 1, !s.isEmpty else { return p }
 
         p.t0 = s.timeline.date(at: window.w0)
@@ -208,7 +220,8 @@ struct WeightPlot {
             // Круглые деления нужны ТОЛЬКО там, где подписана ось: иначе они
             // без всякой пользы отдают кривой часть высоты кадра, и спарклайн
             // на главном экране заметно плющится.
-            let n = WeightAxis.nice(lo: lo, hi: hi)
+            let room = Double(size.height - padding.top - padding.bottom)
+            let n = WeightAxis.nice(lo: lo, hi: hi, maxTicks: WeightAxis.maxTicks(height: room))
             p.lo = n.lo
             p.hi = n.hi
             p.step = n.step
@@ -219,8 +232,11 @@ struct WeightPlot {
         }
 
         // ---- какие точки нужны кривой
-        // Берём ПО ОДНОЙ ШИРЕ окна с каждой стороны: иначе линия обрывается о
-        // край экрана. Лишнее срежет отсечка при отрисовке.
+        // Берём ШИРЕ окна с каждой стороны: иначе линия обрывается о край
+        // экрана. И ровно на ДВЕ точки: наклон сглаженной кривой в точке
+        // зависит от обоих её соседей, и с одной запасной видимый отрезок у
+        // края перегибался рывком, как только измерение уходило за кадр.
+        // Лишнее срежет отсечка при отрисовке.
         let firstIn = s.points.firstIndex { $0.date >= p.t0 }
         let lastIn = s.points.lastIndex { $0.date <= p.t1 }
         var a: Int, b: Int
@@ -234,8 +250,8 @@ struct WeightPlot {
             a = Swift.max(0, after - 1)
             b = Swift.min(s.points.count - 1, after)
         }
-        let from = Swift.max(0, a - 1)
-        let to = Swift.min(s.points.count - 1, b + 1)
+        let from = Swift.max(0, a - 2)
+        let to = Swift.min(s.points.count - 1, b + 2)
         guard from <= to else { return p }
         let seg = Array(s.points[from...to])
         let pts = seg.map { CGPoint(x: p.x($0.date), y: p.y($0.kg)) }
@@ -311,53 +327,84 @@ struct WeightPlot {
         //
         // Шкала считается ПО ВИДИМОМУ ОКНУ, как и вес: иначе кривая жира,
         // размах которого за всю историю вдвое шире дневного, прижималась бы
-        // к середине кадра и не читалась вовсе.
-        if showFat {
-            var vals: [Double] = []
-            for pt in s.points where pt.date >= p.t0 && pt.date <= p.t1 {
-                if let f = pt.fat { vals.append(f) }
+        // к середине кадра и не читалась вовсе. Обе линии — дневная и средняя —
+        // лежат на ОДНОЙ шкале, и считается она всегда по обеим, даже если одна
+        // выключена: иначе кнопка «Жир» двигала бы и среднюю линию.
+        var raw: (lo: Double, hi: Double)?
+        var average: (lo: Double, hi: Double)?
+        if showFat || showFatAverage {
+            var daily: [FatAverage.Point] = []
+            var broken = true
+            for q in seg {
+                if let f = q.fat { daily.append(.init(date: q.date, value: f, breakBefore: broken)) }
+                broken = q.fat == nil
             }
-            if let flo = vals.min(), let fhi = vals.max() {
-                let fpad = Swift.max(fhi - flo, 0.6) * 0.14
-                // Засечек РОВНО столько же, сколько у веса: сетку рисует вес, и
-                // оранжевые подписи обязаны стоять на его линиях, а не между.
-                let want = WeightAxis.ticks(lo: p.lo, hi: p.hi, step: p.step).count
-                let n = WeightAxis.aligned(lo: flo - fpad, hi: fhi + fpad, ticks: want)
-                p.fatLo = n.lo
-                p.fatHi = n.hi
-                p.fatStep = n.step
-                p.hasFat = true
-                // Линия РВЁТСЯ там, где жира нет: у записей, добавленных руками
-                // или пришедших из «Здоровья», импеданса не бывает, и тянуть
-                // отрезок сквозь них значит выдумывать измерение.
-                var run: [CGPoint] = []
-                func flushFat() {
-                    guard run.count > 1 else { return }
-                    var line = Path()
-                    if smooth {
-                        line.move(to: run[0])
-                        for sg in MonotoneCurve.segments(run) {
-                            line.addCurve(to: sg.end, control1: sg.control1, control2: sg.control2)
-                        }
-                    } else {
-                        line.addLines(run)
+            raw = FatAverage.extent(daily, from: p.t0, to: p.t1)
+            average = FatAverage.extent(s.fatAverage, from: p.t0, to: p.t1)
+        }
+        if (showFat && raw != nil) || (showFatAverage && average != nil),
+           let f = FatAverage.span(raw: raw, average: average) {
+            let fpad = Swift.max(f.hi - f.lo, 0.6) * 0.14
+            // Засечек РОВНО столько же, сколько у веса: сетку рисует вес, и
+            // оранжевые подписи обязаны стоять на его линиях, а не между.
+            let want = WeightAxis.ticks(lo: p.lo, hi: p.hi, step: p.step).count
+            let n = WeightAxis.aligned(lo: f.lo - fpad, hi: f.hi + fpad, ticks: want)
+            p.fatLo = n.lo
+            p.fatHi = n.hi
+            p.fatStep = n.step
+            p.hasFat = true
+
+            var run: [CGPoint] = []
+            func flush(into path: inout Path) {
+                defer { run.removeAll() }
+                guard run.count > 1 else {
+                    // Одинокая точка — тоже измерение: рисуем её точкой, а не
+                    // оставляем шкалу без линии.
+                    if let one = run.first {
+                        path.addEllipse(in: CGRect(x: one.x - 0.5, y: one.y - 0.5, width: 1, height: 1))
                     }
-                    p.fatLine.addPath(line)
+                    return
                 }
+                if smooth {
+                    path.move(to: run[0])
+                    for sg in MonotoneCurve.segments(run) {
+                        path.addCurve(to: sg.end, control1: sg.control1, control2: sg.control2)
+                    }
+                } else {
+                    path.addLines(run)
+                }
+            }
+            if showFat, raw != nil {
+                // Дневная линия РВЁТСЯ там, где жира нет: у записей,
+                // добавленных руками или пришедших из «Здоровья», импеданса не
+                // бывает, и тянуть отрезок сквозь них значит выдумывать
+                // измерение.
                 for q in seg {
-                    guard let f = q.fat else {
-                        flushFat()
-                        run = []
-                        continue
+                    if let f = q.fat {
+                        run.append(CGPoint(x: p.x(q.date), y: p.fatY(f)))
+                    } else {
+                        flush(into: &p.fatLine)
                     }
-                    run.append(CGPoint(x: p.x(q.date), y: p.fatY(f)))
                 }
-                flushFat()
+                flush(into: &p.fatLine)
+            }
+            if showFatAverage, average != nil {
+                // По СВОЕМУ ряду, а не по точкам веса: соседом за краем окна
+                // может стоять ручная запись без жира, и средняя начиналась бы
+                // посреди кадра. За краями — по две точки, как и у веса.
+                let row = s.fatAverage
+                let from = Swift.max(0, (row.firstIndex { $0.date >= p.t0 } ?? row.count) - 2)
+                let to = Swift.min(row.count - 1, (row.lastIndex { $0.date <= p.t1 } ?? -1) + 2)
+                for i in from...Swift.max(from, to) {
+                    if row[i].breakBefore { flush(into: &p.fatAverageLine) }
+                    run.append(CGPoint(x: p.x(row[i].date), y: p.fatY(row[i].value)))
+                }
+                flush(into: &p.fatAverageLine)
             }
         }
 
         // ---- точки, прогноз, цель
-        // Экстремумы ищутся по `seg` — он шире окна на точку с каждой стороны,
+        // Экстремумы ищутся по `seg` — он шире окна с каждой стороны,
         // поэтому у крайних видимых засечек соседи настоящие, а не обрезанные
         // краем кадра.
         p.samples = seg.indices.compactMap { i -> Sample? in

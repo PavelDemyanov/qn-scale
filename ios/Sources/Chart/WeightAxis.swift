@@ -61,6 +61,26 @@ enum WeightAxis {
         return s
     }
 
+    /// Сколько дат подписать под полотном шириной `width` с окном в `days` суток.
+    ///
+    /// На широком экране трёх дат мало. Там их число ВСЕГДА чётное: у нечётного
+    /// средняя подпись встаёт ровно посередине — на сгиб раскрытого Duo.
+    /// Соседние подписи не ближе суток: на коротком окне одна и та же дата
+    /// иначе повторялась бы дважды.
+    static func dateLabels(width: Double, days: Double) -> Int {
+        guard width >= 480 else { return 3 }
+        let fit = Swift.max(2, Int((width / 300).rounded()))
+        let apart = Int(Swift.min(Swift.max(days, 0), 1000) + 1 + 1e-6) / 2
+        return 2 * Swift.max(1, Swift.min(fit, apart))
+    }
+
+    /// Сколько засечек помещается на полотне высотой `height`. Пять — как было
+    /// в карточке; на высоком экране пяти мало: шкала выходит вдвое шире самих
+    /// данных, и половина площади пустует.
+    static func maxTicks(height: Double) -> Int {
+        Swift.min(9, Swift.max(5, Int(height / 70) + 1))
+    }
+
     static func ticks(lo: Double, hi: Double, step: Double) -> [Double] {
         guard step > 0, hi > lo, ((hi - lo) / step) < 100 else { return [lo] }
         return stride(from: lo, through: hi + step / 2, by: step).map { $0 }

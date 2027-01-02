@@ -4,6 +4,7 @@ import SwiftUI
 struct MainView: View {
     @Environment(\.palette) private var palette
     @Environment(AppSettings.self) private var settings
+    @Environment(\.pane) private var pane
 
     let items: [WeighIn]
     let onManualAdd: () -> Void
@@ -43,33 +44,39 @@ struct MainView: View {
             // значит и переключатель обязан быть здесь, а не в настройках:
             // прежде на каждое сравнение приходилось идти в другой раздел и
             // возвращаться обратно.
-            if !items.isEmpty { layoutPicker }
+            // На раскрытом Duo книжкой переключатель уходит в левую колонку:
+            // во всю ширину его средний сегмент ложился бы ровно на сгиб.
+            if !items.isEmpty, pane.shape != .wide { layoutPicker }
 
             Group {
                 if items.isEmpty {
-                    EmptyState(onManualAdd: onManualAdd,
+                    EmptyState(room: room, onManualAdd: onManualAdd,
                                onLoadSample: onLoadSample,
                                onImportHealth: onImportHealth)
                 } else {
                     switch settings.mainLayout {
                     case .numbers: LayoutNumbers(stats: stats, items: items, snapshot: snapshot,
+                                                 room: room, picker: AnyView(layoutPicker),
                                                  onManualAdd: onManualAdd,
                                                  onGoal: onGoal, onOpenHistory: onOpenHistory)
                     case .chart:   LayoutChart(stats: stats, items: items, snapshot: snapshot,
+                                               room: room, picker: AnyView(layoutPicker),
                                                onGoal: onGoal, onOpenDay: onOpenDay)
-                    case .goal:    LayoutGoal(stats: stats, items: items, onManualAdd: onManualAdd, onGoal: onGoal)
+                    case .goal:    LayoutGoal(stats: stats, items: items,
+                                              room: room, picker: AnyView(layoutPicker),
+                                              onManualAdd: onManualAdd, onGoal: onGoal)
                     }
                 }
             }
         }
-        .safeAreaInset(edge: .top) {
+        .safeAreaInset(edge: .top, spacing: 0) {
             // Пример видно всегда, пока он лежит в истории: иначе демонстрация
             // незаметно притворяется настоящими измерениями.
-            if items.contains(where: { $0.isSample }) {
+            if hasSample {
                 SampleBanner(onRemove: onRemoveSample)
             }
         }
-        .padding(.bottom, 24)
+        .padding(.bottom, Self.bottomGap)
         .onChange(of: key, initial: true) { _, _ in
             snapshotVersion &+= 1
             snapshot = WeightSnapshot.build(items: items, profile: settings.profile,
@@ -78,6 +85,21 @@ struct MainView: View {
                                             version: snapshotVersion)
         }
     }
+
+    private var hasSample: Bool { items.contains { $0.isSample } }
+
+    /// Сколько высоты досталось раскладке на раскрытом экране: в широкой — до
+    /// низа, в высокой — до сгиба. На телефоне не используется.
+    private var room: CGFloat {
+        let banner = hasSample ? SampleBanner.height : 0
+        switch pane.shape {
+        case .narrow: return 0
+        case .wide: return max(0, pane.height - banner - 8 - Self.bottomGap)
+        case .tall: return max(0, pane.upperHeight - banner - 36)
+        }
+    }
+
+    private static let bottomGap: CGFloat = 24
 
     /// Системный сегментный переключатель — той же ширины, что карточки под ним.
     private var layoutPicker: some View {
@@ -95,6 +117,8 @@ struct MainView: View {
 // MARK: - Пустая история
 
 private struct EmptyState: View {
+    @Environment(\.pane) private var pane
+    let room: CGFloat
     let onManualAdd: () -> Void
     let onLoadSample: () -> Void
     let onImportHealth: () -> Void
@@ -103,17 +127,38 @@ private struct EmptyState: View {
         // Три равноправных пути к данным. Раньше был один — «встаньте на
         // весы», и человек без весов упирался в пустой экран, не понимая, что
         // приложение вообще умеет.
-        ContentUnavailableView {
-            Label(L("First weigh-in"), systemImage: "scalemass")
-        } description: {
-            Text(L("Step on the scale and the weight is recorded by itself. No scale yet — add a weight by hand, import your history from Health, or look at a sample."))
-        } actions: {
-            VStack(spacing: 10) {
-                Button(L("Add weight manually"), action: onManualAdd)
-                    .buttonStyle(.borderedProminent)
-                Button(L("Import history from Health"), action: onImportHealth)
-                Button(L("Load sample history"), action: onLoadSample)
+        if pane.shape == .wide {
+            // Книжкой: слева слова, справа кнопки — иначе строки текста
+            // переезжали бы через сгиб.
+            FoldColumns(minHeight: room) {
+                ContentUnavailableView { title } description: { explanation }
+                    .frame(maxHeight: .infinity)
+            } trailing: {
+                actions
+                    .controlSize(.large)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        } else {
+            ContentUnavailableView { title } description: { explanation } actions: { actions }
+                // Набок — целиком над сгибом.
+                .frame(minHeight: pane.shape == .tall ? room : nil)
+        }
+    }
+
+    private var title: some View {
+        Label(L("First weigh-in"), systemImage: "scalemass")
+    }
+
+    private var explanation: some View {
+        Text(L("Step on the scale and the weight is recorded by itself. No scale yet — add a weight by hand, import your history from Health, or look at a sample."))
+    }
+
+    private var actions: some View {
+        VStack(spacing: 10) {
+            Button(L("Add weight manually"), action: onManualAdd)
+                .buttonStyle(.borderedProminent)
+            Button(L("Import history from Health"), action: onImportHealth)
+            Button(L("Load sample history"), action: onLoadSample)
         }
     }
 }
@@ -124,6 +169,9 @@ private struct SampleBanner: View {
     @Environment(\.palette) private var palette
     let onRemove: () -> Void
 
+    /// Полоса вместе с отступом под ней — из неё считается место раскладке.
+    static let height: CGFloat = 52
+
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "info.circle.fill")
@@ -133,10 +181,16 @@ private struct SampleBanner: View {
             Button(L("Remove"), action: onRemove)
                 .font(.subheadline.weight(.semibold))
         }
+        .lineLimit(1)
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(palette.orange.opacity(0.18))
+        .frame(height: Self.height - 8)
+        // Плашкой, а не полосой во всю ширину: фон полосы сам заезжал в
+        // системную колонку Duo и ложился под часы.
+        .background(palette.orange.opacity(0.18),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .foregroundStyle(palette.orange)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 }
 
@@ -148,13 +202,56 @@ private struct LayoutNumbers: View {
     let stats: Stats
     let items: [WeighIn]
     let snapshot: WeightSnapshot
+    let room: CGFloat
+    let picker: AnyView
     let onManualAdd: () -> Void
     let onGoal: () -> Void
     let onOpenHistory: () -> Void
 
+    @Environment(\.pane) private var pane
+
     var body: some View {
-        VStack(spacing: 9) {
-            // Крупный вес и дельта за день
+        Group {
+            switch pane.shape {
+            case .narrow:
+                VStack(spacing: 9) {
+                    weightCard
+                    tiles
+                    SparkCard(stats: stats, snapshot: snapshot, onTap: onOpenHistory)
+                    // Те же столбики недели, что и в компоновке «Цель»: по ним
+                    // видно, как прошла именно ЭТА неделя, а счётчики «дней с
+                    // весами» и «дней подряд» об этом не говорили ничего.
+                    WeekBarsCard(stats: stats)
+                    forecastSection
+                }
+            case .wide:
+                FoldColumns(minHeight: room) {
+                    picker
+                    weightCard
+                    tiles
+                    forecastSection
+                    Spacer(minLength: 0)
+                } trailing: {
+                    SparkCard(stats: stats, snapshot: snapshot, stretches: true, onTap: onOpenHistory)
+                    WeekBarsCard(stats: stats)
+                }
+            case .tall:
+                // Сверху до сгиба — вес и график, снизу — неделя и прогноз.
+                VStack(spacing: Pane.gutter) {
+                    VStack(spacing: 12) {
+                        FoldColumns { weightCard } trailing: { stackedTiles }
+                        SparkCard(stats: stats, snapshot: snapshot, stretches: true, onTap: onOpenHistory)
+                    }
+                    .frame(height: max(Pane.minUpper, room - 8))
+                    FoldColumns { WeekBarsCard(stats: stats) } trailing: { forecastSection }
+                }
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    /// Крупный вес и дельта за день.
+    private var weightCard: some View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .lastTextBaseline, spacing: 7) {
                     Text(Fmt.n(stats.last?.weightKg))
@@ -199,23 +296,22 @@ private struct LayoutNumbers: View {
             .padding(.bottom, 13)
             .card()
             .cardInset()
+    }
 
-            HStack(spacing: 11) {
-                DeltaTile(caption: L("THIS WEEK"), value: stats.weekDelta)
-                DeltaTile(caption: L("THIS MONTH"), value: stats.monthDelta)
-            }
-            .cardInset()
-
-            SparkCard(stats: stats, snapshot: snapshot, onTap: onOpenHistory)
-
-            // Те же столбики недели, что и в компоновке «Цель»: по ним видно,
-            // как прошла именно ЭТА неделя, а счётчики «дней с весами» и
-            // «дней подряд» об этом не говорили ничего.
-            WeekBarsCard(stats: stats)
-
-            forecastSection
+    private var tiles: some View {
+        HStack(spacing: 11) {
+            DeltaTile(caption: L("THIS WEEK"), value: stats.weekDelta)
+            DeltaTile(caption: L("THIS MONTH"), value: stats.monthDelta)
         }
-        .padding(.top, 8)
+        .cardInset()
+    }
+
+    /// Те же плитки друг под другом — рядом с карточкой веса, в её высоту.
+    private var stackedTiles: some View {
+        VStack(spacing: 9) {
+            DeltaTile(caption: L("THIS WEEK"), value: stats.weekDelta, stretches: true)
+            DeltaTile(caption: L("THIS MONTH"), value: stats.monthDelta, stretches: true)
+        }
     }
 
     private var lastLabel: String {
@@ -279,6 +375,9 @@ private struct SparkCard: View {
     @Environment(AppSettings.self) private var settings
     let stats: Stats
     let snapshot: WeightSnapshot
+    /// Занять всю отданную высоту — на раскрытом Duo график берёт остаток
+    /// колонки, а не стоит низкой полоской над пустотой.
+    var stretches = false
     let onTap: () -> Void
 
     private let height: CGFloat = 86
@@ -311,7 +410,7 @@ private struct SparkCard: View {
                 .padding(.bottom, 8)
 
                 GeometryReader { proxy in
-                    let size = CGSize(width: proxy.size.width, height: height)
+                    let size = proxy.size
                     WeightChart(snapshot: snapshot,
                                 window: snapshot.timeline.window(for: .d30),
                                 goal: settings.goalWeight, size: size,
@@ -326,7 +425,7 @@ private struct SparkCard: View {
                                 showForecast: settings.showForecast,
                                 endDotRing: palette.card, lineWidth: 2.2)
                 }
-                .frame(height: height)
+                .frame(minHeight: height, maxHeight: stretches ? .infinity : height)
 
                 HStack {
                     Text(firstVisibleLabel)
@@ -363,8 +462,15 @@ private struct LayoutChart: View {
     let stats: Stats
     let items: [WeighIn]
     let snapshot: WeightSnapshot
+    let room: CGFloat
+    let picker: AnyView
     let onGoal: () -> Void
     let onOpenDay: (WeighIn) -> Void
+
+    @Environment(\.pane) private var pane
+
+    /// Высота графика на телефоне; на раскрытом Duo он выше.
+    private static let phoneHeight: CGFloat = 322
 
     /// Период — ЭНУМ, а не число суток: у тегов-`Double` «Всё» совпадало с
     /// другим сегментом на короткой истории и менялось после каждого
@@ -384,17 +490,53 @@ private struct LayoutChart: View {
     }
 
     var body: some View {
-        VStack(spacing: 13) {
-            hero
-            deltaRow
-            goalCard
-            recentList
+        switch pane.shape {
+        case .narrow:
+            VStack(spacing: 13) {
+                hero(ring: palette.bg).frame(height: Self.phoneHeight)
+                deltaRow
+                goalCard
+                recentList
+            }
+        case .wide:
+            FoldColumns(minHeight: room) {
+                picker
+                hero(ring: palette.card)
+                    .frame(minHeight: Self.phoneHeight, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .card()
+            } trailing: {
+                deltaRow
+                goalCard
+                recentList
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 8)
+        case .tall:
+            VStack(spacing: Pane.gutter) {
+                hero(ring: palette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .card()
+                    .cardInset()
+                    .frame(height: max(Pane.minUpper, room - 8))
+                FoldColumns {
+                    deltaRow
+                    goalCard
+                    // Под сгибом места больше, чем на телефоне: слева его
+                    // занимает неделя, иначе колонка обрывалась на середине.
+                    WeekBarsCard(stats: stats)
+                } trailing: {
+                    recentList
+                }
+            }
+            .padding(.top, 8)
         }
     }
 
-    private var hero: some View {
+    /// `ring` — цвет того, на чём лежит график: им обведена точка на конце.
+    private func hero(ring: Color) -> some View {
         GeometryReader { proxy in
-            let size = CGSize(width: proxy.size.width, height: 322)
+            let size = proxy.size
 
             ZStack(alignment: .topLeading) {
                 WeightChart(snapshot: snapshot,
@@ -410,7 +552,7 @@ private struct LayoutChart: View {
                             showDots: snapshot.timeline.dataDays(
                                 snapshot.timeline.window(for: effectivePeriod)) <= 45,
                             showDeltas: settings.showDeltaPills,
-                            endDotRing: palette.bg, lineWidth: 2.4)
+                            endDotRing: ring, lineWidth: 2.4)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(lastLabel)
@@ -462,10 +604,9 @@ private struct LayoutChart: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(width: proxy.size.width, height: 44, alignment: .bottom)
-                .offset(y: 322 - 52)
+                .offset(y: size.height - 52)
             }
         }
-        .frame(height: 322)
     }
 
     /// Кнопка «показать/скрыть подписи изменений». Системный тумблер-кнопка:
@@ -502,6 +643,9 @@ private struct LayoutChart: View {
             verticalSeparator
             column(L("THIS MONTH"), stats.monthDelta)
         }
+        // Разделители тянутся во всю высоту и в колонке раскрытого экрана
+        // раздули бы карточку на весь её остаток.
+        .fixedSize(horizontal: false, vertical: true)
         .card(radius: 20)
         .cardInset()
     }
@@ -614,8 +758,10 @@ private struct LayoutChart: View {
                    Ln(stats.streak, "day")))
                 .font(.system(size: 12))
                 .foregroundStyle(palette.fg3)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 36)
+                .padding(.horizontal, 20)
+                .cardInset()
                 .padding(.top, 8)
         }
     }
@@ -635,23 +781,69 @@ private struct LayoutGoal: View {
     @Environment(AppSettings.self) private var settings
     let stats: Stats
     let items: [WeighIn]
+    let room: CGFloat
+    let picker: AnyView
     let onManualAdd: () -> Void
     let onGoal: () -> Void
 
-    var body: some View {
-        VStack(spacing: 13) {
-            ring
-            WeekBarsCard(stats: stats)
-            if settings.showForecast { forecastCard }
+    @Environment(\.pane) private var pane
 
-            HStack(spacing: 11) {
-                DeltaTile(caption: L("THIS WEEK"), value: stats.weekDelta)
-                DeltaTile(caption: L("THIS MONTH"), value: stats.monthDelta)
-                fatTile
+    /// Диаметр кольца на телефоне — от него масштабируется всё внутри.
+    private static let phoneRing: CGFloat = 214
+
+    var body: some View {
+        Group {
+            switch pane.shape {
+            case .narrow:
+                VStack(spacing: 13) {
+                    ring(Self.phoneRing)
+                    WeekBarsCard(stats: stats)
+                    if settings.showForecast { forecastCard }
+                    tiles
+                }
+            case .wide:
+                FoldColumns(minHeight: room) {
+                    picker
+                    ringCard.frame(minHeight: 260, maxHeight: .infinity)
+                } trailing: {
+                    if settings.showForecast { forecastCard }
+                    WeekBarsCard(stats: stats)
+                    tiles
+                    Spacer(minLength: 0)
+                }
+            case .tall:
+                VStack(spacing: Pane.gutter) {
+                    ringCard
+                        .cardInset()
+                        .frame(height: max(Pane.minUpper, room - 8))
+                    if settings.showForecast {
+                        FoldColumns { forecastCard } trailing: { WeekBarsCard(stats: stats) }
+                    } else {
+                        WeekBarsCard(stats: stats)
+                    }
+                    tiles
+                }
             }
-            .cardInset()
         }
         .padding(.top, 8)
+    }
+
+    /// Кольцо на раскрытом экране: растёт вместе с отданным ему местом.
+    private var ringCard: some View {
+        GeometryReader { proxy in
+            ring(min(340, min(proxy.size.width, proxy.size.height) - 32))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .card()
+    }
+
+    private var tiles: some View {
+        HStack(spacing: 11) {
+            DeltaTile(caption: L("THIS WEEK"), value: stats.weekDelta)
+            DeltaTile(caption: L("THIS MONTH"), value: stats.monthDelta)
+            fatTile
+        }
+        .cardInset()
     }
 
     private var fatTile: some View {
@@ -670,47 +862,48 @@ private struct LayoutGoal: View {
         .card(radius: 18)
     }
 
-    private var ring: some View {
-        ZStack {
+    private func ring(_ diameter: CGFloat) -> some View {
+        let k = diameter / Self.phoneRing
+        return ZStack {
             // Пропорции макета: радиус 108 при вьюбоксе 250 и толщине 14 —
             // в пунктах это радиус 92,5 и толщина 12.
             Circle()
-                .stroke(palette.card2, lineWidth: 12)
-                .padding(14.5)
+                .stroke(palette.card2, lineWidth: 12 * k)
+                .padding(14.5 * k)
             Circle()
                 .trim(from: 0, to: stats.goalProgress)
-                .stroke(palette.blue, style: StrokeStyle(lineWidth: 12, lineCap: .round))
-                .padding(14.5)
+                .stroke(palette.blue, style: StrokeStyle(lineWidth: 12 * k, lineCap: .round))
+                .padding(14.5 * k)
                 .rotationEffect(.degrees(-90))
 
             VStack(spacing: 2) {
                 Text(lastLabel)
-                    .font(.system(size: 13))
+                    .font(.system(size: 13 * k))
                     .foregroundStyle(palette.fg2)
                 HStack(alignment: .lastTextBaseline, spacing: 5) {
                     Text(Fmt.n(stats.last?.weightKg))
-                        .font(.system(size: 44, weight: .semibold))
+                        .font(.system(size: 44 * k, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(palette.fg)
                     Text(L("kg"))
-                        .font(.body.weight(.medium))
+                        .font(.system(size: 17 * k, weight: .medium))
                         .foregroundStyle(palette.fg2)
                 }
                 if let day = stats.dayDelta {
                     Text(L("%@ %@ kg since yesterday", Fmt.arrow(day), Fmt.n(abs(day))))
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14 * k, weight: .semibold))
                         .foregroundStyle(palette.delta(day))
                         .padding(.top, 2)
                 }
                 if let toGoal = stats.toGoal {
                     Text(L("%@ kg to goal", Fmt.n(toGoal)))
-                        .font(.system(size: 12.5))
+                        .font(.system(size: 12.5 * k))
                         .foregroundStyle(palette.fg3)
                         .padding(.top, 6)
                 }
             }
         }
-        .frame(width: 214, height: 214)
+        .frame(width: diameter, height: diameter)
         // В макете подписи стартового и целевого веса привязаны к краям экрана
         // (left:24 / right:24, bottom:14), а не к краям кольца.
         .frame(maxWidth: .infinity)

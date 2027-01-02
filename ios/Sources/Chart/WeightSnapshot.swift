@@ -31,9 +31,11 @@ struct WeightSnapshot {
     var deltas: [PersistentIdentifier: Double] = [:]
     var timeline = WeightTimeline()
     var slope: Double?
-    /// Мини-превью всей истории для щётки: x — доля домена, y — доля размаха.
-    var overview: [CGPoint] = []
-    var overviewBreaks: [Bool] = []
+    /// Миниатюра всей истории для щётки.
+    var overview = WeightOverview()
+    /// Средний процент жира за неделю. Посчитан ОДИН раз на смену истории: на
+    /// кадрах жеста линия только переносится в пункты.
+    var fatAverage: [FatAverage.Point] = []
 
     static let empty = WeightSnapshot()
     var isEmpty: Bool { points.isEmpty }
@@ -82,41 +84,10 @@ struct WeightSnapshot {
         s.slope = Stats(items: items, goal: goal).slope
         s.timeline = WeightTimeline(start: first.date, dataEnd: last.date,
                                     forecast: showForecast && s.slope != nil)
-        let overview = overviewSeries(pts, timeline: s.timeline)
-        s.overview = overview.0
-        s.overviewBreaks = overview.1
+        s.overview = WeightOverview.build(pts.map { (date: $0.date, kg: $0.kg) },
+                                          timeline: s.timeline, slope: s.slope)
+        s.fatAverage = FatAverage.series(pts.map { (date: $0.date, fat: $0.fat) })
         return s
-    }
-
-    /// Обзор для щётки: до 120 точек (полоса шириной в треть экрана подробнее
-    /// не покажет), нормализованных в 0…1. Считается ОДИН раз на смену истории
-    /// — в кадре жеста щётка не делает ни одного прохода по данным.
-    private static func overviewSeries(_ pts: [WeightPoint],
-                                       timeline: WeightTimeline) -> ([CGPoint], [Bool]) {
-        guard pts.count > 1 else { return ([], []) }
-        // Разрыв — свойство ОТРЕЗКА, а не выбранной точки: при прореживании
-        // флаг собирается ИЛИ по всем пропущенным точкам, иначе на истории
-        // длиннее 120 измерений перерывы из щётки просто исчезали.
-        let step = Swift.max(1, pts.count / 120)
-        var picked: [WeightPoint] = []
-        var breaks: [Bool] = []
-        var from = 0
-        for i in stride(from: 0, to: pts.count, by: step) {
-            picked.append(pts[i])
-            breaks.append(pts[from...i].contains { $0.gapBefore })
-            from = i + 1
-        }
-        if picked.last?.id != pts.last?.id, let l = pts.last {
-            picked.append(l)
-            breaks.append(from < pts.count ? pts[from...].contains { $0.gapBefore } : l.gapBefore)
-        }
-        let ws = picked.map(\.kg)
-        let lo = ws.min() ?? 0, hi = ws.max() ?? 1
-        let span = Swift.max(hi - lo, 0.6)
-        let out = picked.map {
-            CGPoint(x: timeline.fraction(of: $0.date), y: ($0.kg - lo) / span)
-        }
-        return (out, breaks)
     }
 }
 

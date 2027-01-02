@@ -16,12 +16,70 @@ struct OnboardingView: View {
     var body: some View {
         @Bindable var s = settings
 
+        FoldScreen { shape in
+            switch shape {
+            case .narrow:
+                // Прокрутка нужна внешнему экрану Duo и крупному шрифту:
+                // третий шаг там выше экрана, а кнопки обязаны быть видны.
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        intro
+                        card
+                    }
+                    .padding(.top, 45)
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .safeAreaInset(edge: .bottom) { controls }
+            case .wide:
+                FoldHalves {
+                    intro
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                        .padding(.trailing, 16)
+                } trailing: {
+                    VStack(spacing: 28) {
+                        card
+                        controls
+                    }
+                    .frame(maxHeight: .infinity)
+                }
+            case .tall:
+                FoldHalves {
+                    intro.frame(maxWidth: 480, maxHeight: .infinity, alignment: .leading)
+                } trailing: {
+                    VStack(spacing: 28) {
+                        card
+                        Spacer(minLength: 0)
+                        controls
+                    }
+                    .frame(maxWidth: 480)
+                    .padding(.vertical, 16)
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        .background(palette.bg.ignoresSafeArea())
+        .animation(.smooth, value: step)
+        .sheet(isPresented: $editingProfile) {
+            ProfileEditorView().environment(settings)
+                // У колонок раскрытого экрана своего фона нет, а без него
+                // просвечивал бы этот шаг.
+                .presentationBackground(palette.sheet)
+        }
+        .sheet(isPresented: $searchingScale, onDismiss: { if step == 0 { step = 1 } }) {
+            ConnectSheet()
+                .presentationDetents([.height(sheetHeight)])
+                .presentationCornerRadius(22)
+        }
+    }
+
+    private var intro: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(L("STEP %d OF 3", step + 1))
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(palette.blue)
                 .padding(.bottom, 14)
-
             Text(title)
                 .font(.system(size: 30, weight: .bold))
                 .foregroundStyle(palette.fg)
@@ -30,12 +88,18 @@ struct OnboardingView: View {
                 .lineSpacing(3)
                 .foregroundStyle(palette.fg2)
                 .padding(.top, 12)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
 
-            if step == 1 { profileCard.padding(.top, 24) }
-            if step == 2 { goalCard.padding(.top, 24) }
+    @ViewBuilder
+    private var card: some View {
+        if step == 1 { profileCard }
+        if step == 2 { goalCard }
+    }
 
-            Spacer()
-
+    private var controls: some View {
+        VStack(spacing: 0) {
             HStack(spacing: 7) {
                 ForEach(0..<3, id: \.self) { i in
                     Circle()
@@ -62,27 +126,7 @@ struct OnboardingView: View {
                 .foregroundStyle(palette.fg2)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
-                .padding(.top, 16)
-        }
-        .padding(.horizontal, 24)
-        .padding(.top, 104)
-        .padding(.bottom, 34)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(palette.bg)
-        // Только СВЕРХУ: отступ 104 в макете отсчитывается от края экрана.
-        // Снизу безопасную зону не трогаем — иначе «Пропустить» садится в
-        // полосу системного жеста «домой», и нажатия по ней съедает iOS.
-        // Человек без весов оставался запертым на первом шаге: другого выхода
-        // с него нет.
-        .ignoresSafeArea(edges: .top)
-        .animation(.smooth, value: step)
-        .sheet(isPresented: $editingProfile) {
-            ProfileEditorView().environment(settings)
-        }
-        .sheet(isPresented: $searchingScale, onDismiss: { if step == 0 { step = 1 } }) {
-            ConnectSheet()
-                .presentationDetents([.height(sheetHeight)])
-                .presentationCornerRadius(22)
+                .padding(.top, 8)
         }
     }
 

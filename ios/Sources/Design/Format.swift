@@ -41,8 +41,10 @@ enum Fmt {
         case 1: return L("yesterday")
         case 2: return L("2 days ago")
         default:
-            return date.formatted(.dateTime.day().month(.abbreviated)
-                .weekday(.abbreviated).locale(L10n.locale))
+            let f = Date.FormatStyle.dateTime.day().month(.abbreviated).weekday(.abbreviated)
+            // Почти год назад и раньше — уже с годом: на истории в одиннадцать
+            // лет «5 февр.» не говорит, какого.
+            return date.formatted((days > 330 ? f.year() : f).locale(L10n.locale))
         }
     }
 
@@ -64,6 +66,13 @@ enum Fmt {
 
     static func shortDayMonth(_ date: Date) -> String {
         date.formatted(.dateTime.day().month(.abbreviated).locale(L10n.locale))
+    }
+
+    /// Дата под графиком. На отрезке длиннее года день уже не важен, а без года
+    /// подпись ничего не значит: «02.2016» вместо «5 февр.».
+    static func axisDate(_ date: Date, span: TimeInterval) -> String {
+        guard span > 366 * 86_400 else { return shortDayMonth(date) }
+        return date.formatted(.dateTime.month(.twoDigits).year().locale(L10n.locale))
     }
 
     /// Короткое название дня недели для столбиков: «ПН», «MON».

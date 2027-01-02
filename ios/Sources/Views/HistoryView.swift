@@ -11,6 +11,7 @@ struct HistoryView: View {
     /// Телефон на боку — компактная высота. Именно по ней, а не по
     /// `UIDevice.orientation`: последняя врёт, когда телефон лежит на столе.
     @Environment(\.verticalSizeClass) private var vClass
+    @Environment(\.pane) private var pane
 
     let items: [WeighIn]
     let onOpenDay: (WeighIn) -> Void
@@ -19,6 +20,10 @@ struct HistoryView: View {
     let onImportHealth: () -> Void
 
     @State private var model = WeightChartModel()
+    /// «Во весь экран» без поворота: на раскрытом Duo система поворачивать
+    /// отказывается, и график разворачивается сменой раскладки. Помнит, в
+    /// какой раскладке просили: сложили телефон — просьба была не об этом экране.
+    @State private var expandedIn: Pane.Shape?
 
     /// Ключ пересборки снимка. Взвешивания только добавляются и удаляются —
     /// правки веса в середине истории в приложении нет, поэтому количество и
@@ -39,37 +44,27 @@ struct HistoryView: View {
     }
 
     private var landscape: Bool { vClass == .compact }
+    private var fullscreen: Bool { !items.isEmpty && (landscape || expandedIn == pane.shape) }
 
     var body: some View {
         Group {
             if items.isEmpty {
                 emptyState
-            } else if landscape {
+            } else if fullscreen {
                 fullscreenChart
+            } else if pane.shape != .narrow {
+                unfolded
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .listBackdrop()
             } else {
                 List {
                     Section {
                         // Переключатель — ОТДЕЛЬНОЙ строкой, а не внутри карточки:
                         // внутри он рисовался, но в область нажатия строки не
                         // попадал и молча не работал, пока список не прокрутят.
-                        Picker(L("Period"), selection: periodBinding) {
-                            // Только те пресеты, что на этой истории означают
-                            // разное: на трёхдневной «30 дней» и «Всё» — одно
-                            // и то же окно.
-                            ForEach(model.timeline.availablePeriods) { p in
-                                Text(p.title).tag(Optional(p))
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        periodPicker
 
-                        HistoryChartCard(model: model,
-                                         onToggleFullscreen: {
-                            // Замок поворота в Пункте управления держат
-                            // включённым многие: без явной кнопки альбом был бы
-                            // им недоступен вовсе.
-                            OrientationLock.unlock()
-                            OrientationLock.rotate(to: .landscapeRight)
-                        })
+                        HistoryChartCard(model: model, onToggleFullscreen: enterFullscreen)
                     }
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
 
@@ -85,14 +80,21 @@ struct HistoryView: View {
         }
         // Тулбары гасятся ЗДЕСЬ, а не внутри альбомной ветки: модификатор на
         // всём экране переживает смену ветки, и таббар не мигает на повороте.
-        .toolbar(landscape ? .hidden : .visible, for: .navigationBar)
-        .toolbar(landscape ? .hidden : .visible, for: .tabBar)
-        .statusBarHidden(landscape)
-        .persistentSystemOverlays(landscape ? .hidden : .automatic)
+        .toolbar(fullscreen ? .hidden : .visible, for: .navigationBar)
+        .toolbar(fullscreen ? .hidden : .visible, for: .tabBar)
+        .statusBarHidden(fullscreen)
+        .persistentSystemOverlays(fullscreen ? .hidden : .automatic)
         // Поворот сносит ветку вместе с жестовым слоем, и терминального
         // события от распознавателей может не прийти вовсе: флаги залипнут, а
         // с ними — заблокированная прокрутка списка.
-        .onChange(of: landscape) { _, _ in model.abortGestures() }
+        .onChange(of: fullscreen) { _, _ in model.abortGestures() }
+        // Сложили, раскрыли или повернули — экран другой, и просьба «во весь
+        // экран» относилась не к нему.
+        .onChange(of: pane.shape) { _, _ in
+            model.abortGestures()
+            expandedIn = nil
+            OrientationLock.letGo()
+        }
         .onChange(of: key, initial: true) { _, k in
             model.digestGoal = k.goal
             model.digestForecast = k.forecast
@@ -108,21 +110,125 @@ struct HistoryView: View {
         .onDisappear { OrientationLock.relock() }
     }
 
+    private var periodPicker: some View {
+        Picker(L("Period"), selection: periodBinding) {
+            // Только те пресеты, что на этой истории означают разное: на
+            // трёхдневной «30 дней» и «Всё» — одно и то же окно.
+            ForEach(model.timeline.availablePeriods) { p in
+                Text(p.title).tag(Optional(p))
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private func enterFullscreen() {
+        guard pane.shape == .narrow else {
+            expandedIn = pane.shape
+            return
+        }
+        // Замок поворота в Пункте управления держат включённым многие: без
+        // явной кнопки альбом был бы им недоступен вовсе.
+        OrientationLock.layDown { expandedIn = .narrow }
+    }
+
+    private func exitFullscreen() {
+        expandedIn = nil
+        if landscape { OrientationLock.relock() }
+    }
+
+    // MARK: - Раскрытый Duo
+
+    /// График и список видны ОДНОВРЕМЕННО, каждый на своей стороне сгиба, и
+    /// прокручивается только список: кривую незачем увозить с глаз ради
+    /// вчерашнего измерения.
+    @ViewBuilder
+    private var unfolded: some View {
+        if pane.shape == .wide {
+            let height = pane.height - 8 - 12
+            FoldColumns(minHeight: height) {
+                chartPanel(height: height)
+            } trailing: {
+                summaryGrid
+                measurementsList
+            }
+            .padding(.top, 8)
+        } else {
+            let upper = pane.upperHeight - 4
+            VStack(spacing: Pane.gutter) {
+                chartPanel(height: upper)
+                    .padding(.horizontal, Pane.margin)
+                VStack(spacing: 0) {
+                    summaryRow
+                    measurementsList
+                }
+                .padding(.horizontal, Pane.margin)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func chartPanel(height: CGFloat) -> some View {
+        VStack(spacing: 12) {
+            periodPicker
+            HistoryChartCard(model: model,
+                             // Вычтены поля панели, переключатель периода и
+                             // всё, что карточка занимает помимо полотна.
+                             chartHeight: max(160, height - 24 - 32 - 12 - HistoryChartCard.chromeHeight),
+                             onToggleFullscreen: enterFullscreen)
+        }
+        .padding(12)
+        .frame(height: height, alignment: .top)
+        .card()
+    }
+
+    private var summaryTiles: [(caption: String, value: String, color: Color)] {
+        let d = model.digest
+        return [
+            (L("Change"), d.change.map { Fmt.signed($0) } ?? "—",
+             d.change.map { palette.delta($0) } ?? palette.fg2),
+            (L("Weigh-ins"), "\(d.count)", palette.fg),
+            (L("Minimum"), d.lo.map { Fmt.n($0) } ?? "—", palette.fg),
+            (L("Maximum"), d.hi.map { Fmt.n($0) } ?? "—", palette.fg),
+        ]
+    }
+
+    private func summaryTile(_ i: Int) -> some View {
+        let t = summaryTiles[i]
+        return StatTile(caption: t.caption, value: t.value, color: t.color)
+    }
+
+    private var summaryGrid: some View {
+        Grid(horizontalSpacing: 11, verticalSpacing: 11) {
+            GridRow { summaryTile(0); summaryTile(1) }
+            GridRow { summaryTile(2); summaryTile(3) }
+        }
+    }
+
+    private var summaryRow: some View {
+        HStack(spacing: 11) { ForEach(0..<4, id: \.self) { summaryTile($0) } }
+    }
+
+    private var measurementsList: some View {
+        List { measurementsSection }
+            .contentMargins(.top, 4, for: .scrollContent)
+            .columnList()
+            // Список уходит под нижний край колонки — срез скруглён так же,
+            // как у карточки графика рядом, а не обрублен по линейке.
+            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22,
+                                              style: .continuous))
+    }
+
     /// Альбом: график во весь экран, без списка, шапки и таббара.
     ///
     /// Модель та же самая, поэтому окно, метка и включённый ряд жира
     /// переживают поворот — человек продолжает смотреть ровно то место, на
     /// которое смотрел до того, как повернул телефон.
+    ///
+    /// Занимает 100 % стекла (заказ владельца 28.12.2026): строка состояния
+    /// скрыта, но колонку под её значки раскрытый Duo всё равно держал пустой.
     private var fullscreenChart: some View {
-        GeometryReader { proxy in
-            HistoryChartCard(model: model,
-                             // Из высоты вычтено то, что карточка занимает
-                             // сама: шапка, щётка и ряд кнопок.
-                             chartHeight: Swift.max(160, proxy.size.height - HistoryChartCard.chromeHeight),
-                             fullscreen: true,
-                             onToggleFullscreen: { OrientationLock.relock() })
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+        FullBleed { edges in
+            HistoryChartCard(model: model, screen: edges, onToggleFullscreen: exitFullscreen)
         }
         .background(palette.bg)
     }
@@ -139,6 +245,9 @@ struct HistoryView: View {
         ContentUnavailableView(L("Nothing here yet"),
                                systemImage: "chart.xyaxis.line",
                                description: Text(L("Step on the scale — your first measurement will show up here.")))
+            // Набок по центру экрана проходит сгиб — надпись встаёт над ним.
+            .frame(height: pane.shape == .tall ? pane.upperHeight : nil)
+            .frame(maxHeight: .infinity, alignment: pane.shape == .tall ? .top : .center)
     }
 
     private var summarySection: some View {

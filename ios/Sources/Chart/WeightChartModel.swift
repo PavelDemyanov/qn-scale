@@ -50,7 +50,9 @@ final class WeightChartModel {
     var period: WeightPeriod? { timeline.period(of: window) }
     var visibleDays: Int { Int(timeline.dataDays(window).rounded()) }
     var windowLabel: String {
-        "\(Fmt.shortDayMonth(timeline.date(at: window.w0))) – \(Fmt.shortDayMonth(timeline.date(at: window.w1)))"
+        let a = timeline.date(at: window.w0), b = timeline.date(at: window.w1)
+        let span = b.timeIntervalSince(a)
+        return "\(Fmt.axisDate(a, span: span)) – \(Fmt.axisDate(b, span: span))"
     }
 
     /// Цель нужна только для решения «втягивать ли её в шкалу», и решение

@@ -42,6 +42,8 @@ final class AppSettings {
     /// слева. Хранится между запусками: включивший её раз хочет видеть её и
     /// завтра, а кнопка под графиком стоит там же, где включалась.
     var showFatSeries: Bool { didSet { d.set(showFatSeries, forKey: "showFatSeries") } }
+    /// Средний процент жира за неделю — отдельной линией и со своей кнопкой.
+    var showFatAverage: Bool { didSet { d.set(showFatAverage, forKey: "showFatAverage") } }
     /// Плашки с изменением веса на главном графике.
     var showDeltaPills: Bool { didSet { d.set(showDeltaPills, forKey: "showDeltaPills") } }
     /// Кривая без углов на всех графиках. Сглаживание монотонное: вершины и
@@ -78,6 +80,13 @@ final class AppSettings {
         // По умолчанию выключено: жир есть не у всех записей, и лишняя
         // кривая на первом запуске мешает читать главное — вес.
         showFatSeries = d.bool(forKey: "showFatSeries")
+        // Линия появилась позже дневной. У тех, кто жир уже смотрит, она
+        // включается сама — ОДИН раз, с записью: иначе выбор «выключено»
+        // пересматривался бы на каждом запуске.
+        if d.object(forKey: "showFatAverage") == nil {
+            d.set(d.bool(forKey: "showFatSeries"), forKey: "showFatAverage")
+        }
+        showFatAverage = d.bool(forKey: "showFatAverage")
         // По умолчанию плашки ВКЛЮЧЕНЫ: ради них график и подписан, а кнопка
         // рядом — чтобы убрать, когда мешают смотреть на саму линию.
         showDeltaPills = d.object(forKey: "showDeltaPills") as? Bool ?? true

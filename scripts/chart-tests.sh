@@ -11,6 +11,8 @@ mkdir -p "$OUT"
 swiftc -O \
   "$SRC/ChartWindow.swift" "$SRC/BrushLayout.swift" \
   "$SRC/WeightTimeline.swift" "$SRC/WeightAxis.swift" "$SRC/MonotoneCurve.swift" \
+  "$SRC/WeightOverview.swift" "$SRC/FatAverage.swift" \
   "$ROOT/ios/Sources/Design/L10n.swift" "$ROOT/ios/Sources/Design/L10nRu.swift" \
+  "$ROOT/ios/Sources/Design/Pane.swift" "$ROOT/ios/Sources/Design/ScreenEdges.swift" \
   "$ROOT/scripts/chart-tests/main.swift" -o "$OUT/run"
 "$OUT/run"
