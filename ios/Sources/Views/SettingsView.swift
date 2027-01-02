@@ -99,9 +99,17 @@ struct SettingsView: View {
     private var aboutSection: some View {
         Section {
             Button(L("Run setup again"), action: onRestartOnboarding)
-            LabeledContent(L("Version"), value: "1.0 (2)")
+            LabeledContent(L("Version"), value: Self.version)
         }
     }
+
+    /// Из самой сборки: вписанный руками номер отставал с первого же выпуска.
+    private static let version: String = {
+        let info = Bundle.main.infoDictionary
+        let number = info?["CFBundleShortVersionString"] as? String ?? "—"
+        let build = info?["CFBundleVersion"] as? String ?? "—"
+        return "\(number) (\(build))"
+    }()
 
     // MARK: - Весы
 
